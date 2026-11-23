@@ -29,6 +29,13 @@ add_executable(uart_brr_tests uart_brr_tests.c)
 target_include_directories(uart_brr_tests PRIVATE "${PROJECT_SOURCE_DIR}/Platform/HC32F460/Inc")
 add_test(NAME uart_brr COMMAND uart_brr_tests)
 
+add_executable(low_power_timing_tests low_power_timing_tests.c)
+target_include_directories(low_power_timing_tests PRIVATE
+    "${PROJECT_SOURCE_DIR}/Platform/HC32F460/Inc"
+    "${PROJECT_SOURCE_DIR}/Platform/HC32F460/Src"
+)
+add_test(NAME low_power_timing COMMAND low_power_timing_tests)
+
 add_executable(status_led_tests
     status_led_tests.c
     ${PROJECT_SOURCE_DIR}/Platform/HC32F460/Src/bsp_status_led.c
@@ -123,6 +130,12 @@ add_executable(dp_runtime_tests dp_runtime_tests.cpp
 app_cpp_options(dp_runtime_tests)
 target_link_libraries(dp_runtime_tests PRIVATE app_test_framework)
 add_test(NAME dp_runtime COMMAND dp_runtime_tests)
+
+add_executable(dp_sleep_policy_tests dp_sleep_policy_tests.cpp
+    ${PROJECT_SOURCE_DIR}/App/DataProc/Src/dp_sleep_policy.cpp)
+app_cpp_options(dp_sleep_policy_tests)
+target_link_libraries(dp_sleep_policy_tests PRIVATE app_test_framework)
+add_test(NAME dp_sleep_policy COMMAND dp_sleep_policy_tests)
 
 add_executable(fw_update_contract_tests
     fw_update_contract_tests.c
@@ -372,6 +385,7 @@ set(HC32_PROJECT_TEST_TARGETS
     dp_charger_tests
     app_diagnostics_tests
     dp_runtime_tests
+    dp_sleep_policy_tests
     fw_update_contract_tests
     product_config_flashdb_tests
     fw_update_mcuboot_backend_tests

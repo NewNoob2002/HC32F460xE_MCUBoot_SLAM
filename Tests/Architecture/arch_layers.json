@@ -22,6 +22,7 @@
         "App/HAL/I2cBus.h",
         "App/HAL/PowerDevices.h",
         "App/HAL/ExternalWatchdog.h",
+        "App/HAL/LowPower.h",
         "App/HAL/ChargerSignals.h",
         "App/HAL/SettingsStore.h",
         "components/fw_update/include/**"

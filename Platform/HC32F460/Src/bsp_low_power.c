@@ -1,0 +1,345 @@
+#include "bsp_low_power.h"
+
+#include "bsp_board_config.h"
+#include "bsp_isr.h"
+#include "bsp_log_uart.h"
+#include "bsp_low_power_timing.h"
+#include "bsp_status_led.h"
+#include "bsp_timebase.h"
+#include "hc32_ll.h"
+
+#define BUTTON_PORT       GPIO_PORT_A
+#define BUTTON_PIN        GPIO_PIN_08
+
+#define BUTTON_IRQ        INT004_IRQn
+#define PG_IRQ            INT005_IRQn
+#define WKTM_IRQ          INT006_IRQn
+#define TMR0_IRQ          INT007_IRQn
+
+/* Timer0_1 A keeps counting in Stop (RM Table 5-5, §22.3.1.2 and §22.5.3). */
+#define TMR0_LRC_DIV16    (TMR0_BCONR_SYNSA | (4UL << TMR0_BCONR_CKDIVA_POS))
+/* Cover the three asynchronous clocks for writes (RM §22.6) even at minimum LRC / 16. */
+#define TMR0_SYNC_US      1800U
+
+#define SRAM_NMI_FLAGS    (NMI_SRC_SRAM_PARITY | NMI_SRC_SRAM_ECC)
+#define SRAM_PARITY_FLAGS (SRAM_FLAG_SRAM12_PYERR | SRAM_FLAG_SRAMH_PYERR | SRAM_FLAG_SRAMR_PYERR)
+#define SRAM_ECC_FLAGS    (SRAM_FLAG_SRAM3_1ERR | SRAM_FLAG_SRAM3_2ERR)
+
+_Static_assert(STOP_WKTM_MAX_COUNT == PWC_WKTCR_WKTMCMP, "WKTM compare width");
+_Static_assert(BSP_LOW_POWER_MAX_SLEEP_MS* LRC_MIN_HZ / (1000UL * STOP_TMR0_DIV) <= UINT16_MAX, "Timer0 compare width");
+_Static_assert(BSP_LOW_POWER_MAX_SLEEP_MS < BOOT_EXTERNAL_WATCHDOG_DEADLINE_MS, "Stop interval watchdog margin");
+
+static bool g_ready;
+static volatile uint32_t g_wake_reasons;
+static uint32_t g_last_sleep_ms;
+static uint32_t g_sram_check_errors;
+static bsp_stop_fail_cause_t g_last_fail_cause;
+
+/** Clears the SRAM controller before acknowledging the corresponding INTC flags. */
+static void clear_sram_check(uint32_t cksr_flags, uint32_t nmi_flags) {
+    if (cksr_flags != 0U) {
+        /* Change only CKPR so the SRAM wait-cycle register keeps its protection state. */
+        const bool locked = (CM_SRAMC->CKPR & SRAMC_CKPR_CKPRC) == 0U;
+        if (locked)
+            CM_SRAMC->CKPR = SRAM_REG_UNLOCK_KEY;
+        SRAM_ClearStatus(cksr_flags);
+        if (locked)
+            CM_SRAMC->CKPR = SRAM_REG_LOCK_KEY;
+    }
+    if (nmi_flags != 0U)
+        NMI_ClearNmiStatus(nmi_flags);
+}
+
+uint32_t bsp_low_power_capture_sram_check(void) {
+    const uint32_t cksr = CM_SRAMC->CKSR;
+    const uint32_t nmi_flags = CM_INTC->NMIFR & SRAM_NMI_FLAGS;
+    clear_sram_check(cksr & SRAM_FLAG_ALL, nmi_flags);
+    return cksr;
+}
+
+/** Counts and acknowledges stale SRAM flags while preserving pending enabled NMI sources. */
+static void clear_stale_sram_check(void) {
+    const uint32_t enabled = CM_INTC->NMIENR;
+    const uint32_t cksr = CM_SRAMC->CKSR;
+    const uint32_t nmi_flags = CM_INTC->NMIFR & SRAM_NMI_FLAGS & ~enabled;
+    uint32_t cksr_flags = 0U;
+    if ((enabled & NMI_SRC_SRAM_PARITY) == 0U)
+        cksr_flags |= cksr & SRAM_PARITY_FLAGS;
+    if ((enabled & NMI_SRC_SRAM_ECC) == 0U)
+        cksr_flags |= cksr & SRAM_ECC_FLAGS;
+    if (cksr_flags != 0U || nmi_flags != 0U) {
+        ++g_sram_check_errors;
+        clear_sram_check(cksr_flags, nmi_flags);
+    }
+}
+
+/** Record the PA8 falling edge and acknowledge EIRQ8. */
+static void button_irq(void) {
+    g_wake_reasons |= BSP_WAKE_BUTTON;
+    EXTINT_ClearExtIntStatus(EXTINT_CH08);
+}
+
+/** Record the PA5 rising edge and acknowledge EIRQ5. */
+static void pg_irq(void) {
+    g_wake_reasons |= BSP_WAKE_POWER_GOOD;
+    EXTINT_ClearExtIntStatus(EXTINT_CH05);
+}
+
+/** Record and acknowledge the short-interval timer match. */
+static void wktm_irq(void) {
+    g_wake_reasons |= BSP_WAKE_TIMER;
+    PWC_WKT_ClearStatus();
+}
+
+/** Record and acknowledge the long-interval timer match, preserving the channel B flag. */
+static void timer0_irq(void) {
+    g_wake_reasons |= BSP_WAKE_TIMER;
+    CM_TMR0_1->STFLR = TMR0_STFLR_CMFB;
+}
+
+static const stc_irq_signin_config_t g_wake_irqs[] = {
+    {.enIRQn = BUTTON_IRQ, .enIntSrc = INT_SRC_PORT_EIRQ8, .pfnCallback = button_irq},
+    {.enIRQn = PG_IRQ, .enIntSrc = INT_SRC_PORT_EIRQ5, .pfnCallback = pg_irq},
+    {.enIRQn = WKTM_IRQ, .enIntSrc = INT_SRC_WKTM_PRD, .pfnCallback = wktm_irq},
+    {.enIRQn = TMR0_IRQ, .enIntSrc = INT_SRC_TMR0_1_CMP_A, .pfnCallback = timer0_irq},
+};
+
+bool bsp_low_power_init(void) {
+    if (g_ready)
+        return true;
+
+    stc_gpio_init_t gpio;
+    stc_extint_init_t eirq;
+    if (GPIO_StructInit(&gpio) != LL_OK || EXTINT_StructInit(&eirq) != LL_OK)
+        return false;
+    gpio.u16PinDir = PIN_DIR_IN;
+    gpio.u16PullUp = PIN_PU_ON;
+    if (GPIO_Init(BUTTON_PORT, BUTTON_PIN, &gpio) != LL_OK)
+        return false;
+
+    /* RM §5.4.3 requires the EIRQ digital filters to be off for Stop wake. */
+    eirq.u32Filter = EXTINT_FILTER_OFF;
+    eirq.u32Edge = EXTINT_TRIG_FALLING;
+    if (EXTINT_Init(EXTINT_CH08, &eirq) != LL_OK)
+        return false;
+    eirq.u32Edge = EXTINT_TRIG_RISING;
+    if (EXTINT_Init(EXTINT_CH05, &eirq) != LL_OK || CLK_LrcCmd(ENABLE) != LL_OK)
+        return false;
+
+    for (size_t i = 0U; i < ARRAY_SZ(g_wake_irqs); ++i) {
+        if (INTC_IrqSignIn(&g_wake_irqs[i]) != LL_OK) {
+            while (i > 0U)
+                (void)INTC_IrqSignOut(g_wake_irqs[--i].enIRQn);
+            return false;
+        }
+        NVIC_DisableIRQ(g_wake_irqs[i].enIRQn);
+        NVIC_ClearPendingIRQ(g_wake_irqs[i].enIRQn);
+        NVIC_SetPriority(g_wake_irqs[i].enIRQn, DDL_IRQ_PRIO_DEFAULT);
+    }
+
+    GPIO_ExtIntCmd(BUTTON_PORT, BUTTON_PIN, ENABLE);
+    GPIO_ExtIntCmd(BSP_CHARGER_SIGNAL_PORT, BSP_CHARGER_PG_PIN, ENABLE);
+    PWC_WKT_Cmd(DISABLE);
+    PWC_WKT_Config(PWC_WKT_CLK_SRC_LRC, STOP_WKTM_MAX_COUNT);
+    PWC_WKT_ClearStatus();
+    FCG_Fcg2PeriphClockCmd(FCG2_PERIPH_TMR0_1, ENABLE);
+    CM_TMR0_1->BCONR = TMR0_LRC_DIV16;
+    g_ready = true;
+    return true;
+}
+
+bool bsp_low_power_button_active(void) {
+    return g_ready && GPIO_ReadInputPins(BUTTON_PORT, BUTTON_PIN) == PIN_RESET;
+}
+
+uint32_t bsp_low_power_last_sleep_ms(void) {
+    return g_last_sleep_ms;
+}
+
+uint32_t bsp_low_power_sram_check_errors(void) {
+    return g_sram_check_errors;
+}
+
+bsp_stop_fail_cause_t bsp_low_power_last_fail_cause(void) {
+    return g_last_fail_cause;
+}
+
+/** Records the pre-entry failure while retaining any existing wake reason bits. */
+static uint32_t stop_failed(bsp_stop_fail_cause_t cause, uint32_t wake_bits) {
+    g_last_fail_cause = cause;
+    return BSP_WAKE_FAILED | wake_bits;
+}
+
+/** Check levels separately from the edge flags so a held switch or present supply blocks entry. */
+static uint32_t active_wake_inputs(void) {
+    uint32_t reason = BSP_WAKE_NONE;
+    if (bsp_low_power_button_active())
+        reason |= BSP_WAKE_BUTTON;
+    if (GPIO_ReadInputPins(BSP_CHARGER_SIGNAL_PORT, BSP_CHARGER_PG_PIN) == PIN_SET)
+        reason |= BSP_WAKE_POWER_GOOD;
+    return reason;
+}
+
+/** Latch edges while PRIMASK still prevents handlers from consuming the pending wake. */
+static void collect_gpio_wake(void) {
+    if (EXTINT_GetExtIntStatus(EXTINT_CH08) == SET)
+        button_irq();
+    if (EXTINT_GetExtIntStatus(EXTINT_CH05) == SET)
+        pg_irq();
+}
+
+/** Enter Stop under PRIMASK so an IRQ pending between the final check and WFI still wakes the core. */
+static void enter_stop(void) {
+    const uint16_t stop_control = CM_PWC->STPMCR;
+    const uint8_t power_control = CM_PWC->PWRC0;
+
+    /* RM §5.4.3 and §5.7.19: keep MPLL and its dividers (CKSMRC=0), wait for Flash (FLNWT=0).
+     * This preserves the 50 MHz Flash wait states and the USB clock mux (§4.11.22).
+     * USBFS holds state while UPLL stops (Table 5-5). Keep its setup for the host's bus reset. */
+    CM_PWC->STPMCR = (uint16_t)((stop_control & ~(PWC_STPMCR_CKSMRC | PWC_STPMCR_FLNWT)) | PWC_STPMCR_STOP);
+    CM_PWC->PWRC0 = (uint8_t)(power_control & ~PWC_PWRC0_PWDN);
+    __DSB();
+    __WFI(); /* An attached debugger can cause an early WFI return. */
+    __ISB();
+    CM_PWC->STPMCR = stop_control;
+    CM_PWC->PWRC0 = power_control;
+}
+
+/** Check restored clocks before normal interrupts, including USBFS, resume. */
+static bool clocks_ready(bool usb_on) {
+    const uint32_t stable = CLK_STB_FLAG_PLL | (usb_on ? CLK_STB_FLAG_PLLX : 0U);
+    for (uint32_t i = 0U; i < 1000U; ++i) {
+        if ((CM_CMU->OSCSTBSR & stable) == stable)
+            return true;
+        bsp_delay_us(10U);
+    }
+    return false;
+}
+
+uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
+    g_last_sleep_ms = 0U;
+    g_last_fail_cause = BSP_STOP_FAIL_NONE;
+    if (!g_ready || sleep_ms == 0U || sleep_ms > BSP_LOW_POWER_MAX_SLEEP_MS || bsp_in_isr() || __get_PRIMASK() != 0U
+        || __get_BASEPRI() != 0U)
+        return stop_failed(BSP_STOP_FAIL_NOT_READY_OR_INVALID, BSP_WAKE_NONE);
+
+    clear_stale_sram_check();
+
+    EXTINT_ClearExtIntStatus(EXTINT_CH05 | EXTINT_CH08);
+    for (size_t i = 0U; i < ARRAY_SZ(g_wake_irqs); ++i)
+        NVIC_ClearPendingIRQ(g_wake_irqs[i].enIRQn);
+    uint32_t reason = active_wake_inputs();
+    if (reason != BSP_WAKE_NONE)
+        return stop_failed(BSP_STOP_FAIL_ACTIVE_WAKE, reason);
+
+    /* RM §5.4.3 and §10.4.8.4. The App uses polling/FIFO transfers and leaves DMA gated. */
+    const uint32_t dma_clocks = FCG0_PERIPH_DMA1 | FCG0_PERIPH_DMA2;
+    const bool usb_on = (CM_PWC->FCG1 & FCG1_PERIPH_USBFS) == 0U;
+    if ((CM_PWC->FCG0 & dma_clocks) != dma_clocks)
+        return stop_failed(BSP_STOP_FAIL_DMA_CLOCKS, BSP_WAKE_NONE);
+    if (EFM_GetStatus(EFM_FLAG_RDY) != SET)
+        return stop_failed(BSP_STOP_FAIL_EFM_BUSY, BSP_WAKE_NONE);
+    if ((CM_CMU->XTALSTDCR & CLK_XTALSTD_ON) != 0U)
+        return stop_failed(BSP_STOP_FAIL_XTAL_STOP_DETECT, BSP_WAKE_NONE);
+    /* HIL 2026-11-23: REPF=0x100 and SRAMH_PYERR=0x08 stayed latched with parity NMI disabled.
+     * Clearing both over J-Link restored Stop. Only enabled NMI sources can wake the core. */
+    if ((CM_INTC->NMIFR & CM_INTC->NMIENR) != 0U)
+        return stop_failed(BSP_STOP_FAIL_NMI_PENDING, BSP_WAKE_NONE);
+    if (!clocks_ready(usb_on))
+        return stop_failed(BSP_STOP_FAIL_CLOCKS_UNSTABLE, BSP_WAKE_NONE);
+
+    bsp_status_led_blank(true, bsp_millis());
+    if (!bsp_log_uart_drain()) {
+        bsp_status_led_blank(false, bsp_millis());
+        return stop_failed(BSP_STOP_FAIL_UART_DRAIN, BSP_WAKE_NONE);
+    }
+
+    /* WKTM has a 12-bit compare and no count readback (RM §5.7.23). Timer0 measures early wakes and
+     * supplies the compare IRQ for longer waits (RM §10.5.11). The 64 Hz WKTM path needs XTAL32/RTC (§5.4.4). */
+    const uint32_t wktm_ticks = stop_timer_ticks(sleep_ms, 1U);
+    const bool use_wktm = wktm_ticks <= STOP_WKTM_MAX_COUNT;
+    const uint32_t timer0_ticks = stop_timer_ticks(sleep_ms, STOP_TMR0_DIV);
+    const uint32_t full_ms = use_wktm ? stop_timer_ms(wktm_ticks, 1U) : stop_timer_ms(timer0_ticks, STOP_TMR0_DIV);
+    CM_TMR0_1->CNTAR = 0U;
+    CM_TMR0_1->CMPAR = use_wktm ? UINT16_MAX : timer0_ticks;
+    CM_TMR0_1->STFLR = TMR0_STFLR_CMFB;
+    bsp_delay_us(TMR0_SYNC_US);
+
+    __disable_irq();
+    g_wake_reasons = BSP_WAKE_NONE;
+    collect_gpio_wake();
+    reason = g_wake_reasons | active_wake_inputs();
+    if (reason != BSP_WAKE_NONE) {
+        __enable_irq();
+        bsp_status_led_blank(false, bsp_millis());
+        return stop_failed(BSP_STOP_FAIL_ACTIVE_WAKE, reason);
+    }
+
+    const uint16_t write_protect = (uint16_t)(PWC_WRITE_ENABLE | CM_PWC->FPRC);
+    PWC_REG_Unlock(PWC_UNLOCK_CODE1);
+    const uint32_t systick_ctrl =
+        SysTick->CTRL & (SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_CLKSOURCE_Msk);
+    SysTick->CTRL = systick_ctrl & ~(SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk);
+    __DSB();
+    const uint32_t systick_pending = SCB->ICSR & SCB_ICSR_PENDSTSET_Msk;
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+
+    /* RM §5.4.3 requires masking IRQs that cannot wake Stop. Preserve any unrelated pending IRQs. */
+    uint32_t enabled_irqs[(INT143_IRQn / 32U) + 1U];
+    for (size_t i = 0U; i < ARRAY_SZ(enabled_irqs); ++i) {
+        enabled_irqs[i] = NVIC->ISER[i];
+        NVIC->ICER[i] = UINT32_MAX;
+    }
+    const IRQn_Type timer_irq = use_wktm ? WKTM_IRQ : TMR0_IRQ;
+    NVIC_EnableIRQ(BUTTON_IRQ);
+    NVIC_EnableIRQ(PG_IRQ);
+    NVIC_EnableIRQ(timer_irq);
+    const uint32_t wake_sources = INTC_STOP_WKUP_EXTINT_CH8 | INTC_STOP_WKUP_EXTINT_CH5
+                                  | (use_wktm ? INTC_STOP_WKUP_WKTM : INTC_STOP_WKUP_TMR0_CMP);
+    INTC_WakeupSrcCmd(wake_sources, ENABLE);
+    if (use_wktm) {
+        PWC_WKT_SetCompareValue((uint16_t)wktm_ticks);
+        PWC_WKT_ClearStatus();
+    }
+    CM_TMR0_1->BCONR = TMR0_LRC_DIV16 | TMR0_BCONR_CSTA | (use_wktm ? 0U : TMR0_BCONR_INTENA);
+    if (use_wktm)
+        PWC_WKT_Cmd(ENABLE);
+    enter_stop();
+
+    /* Use the pending bit for Timer0 while its asynchronous counter is still running. */
+    const bool timed_out = use_wktm ? PWC_WKT_GetStatus() == SET : NVIC_GetPendingIRQ(TMR0_IRQ) != 0U;
+    CM_TMR0_1->BCONR = TMR0_LRC_DIV16;
+    PWC_WKT_Cmd(DISABLE);
+    collect_gpio_wake();
+    if (timed_out) {
+        if (use_wktm)
+            wktm_irq();
+        else
+            timer0_irq();
+    }
+    INTC_WakeupSrcCmd(wake_sources, DISABLE);
+
+    const bool clock_ok = clocks_ready(usb_on);
+    reason = g_wake_reasons;
+    if (reason == BSP_WAKE_NONE || !clock_ok)
+        reason |= BSP_WAKE_OTHER;
+
+    for (size_t i = 0U; i < ARRAY_SZ(g_wake_irqs); ++i) {
+        NVIC_DisableIRQ(g_wake_irqs[i].enIRQn);
+        NVIC_ClearPendingIRQ(g_wake_irqs[i].enIRQn);
+    }
+    for (size_t i = 0U; i < ARRAY_SZ(enabled_irqs); ++i)
+        NVIC->ISER[i] = enabled_irqs[i];
+    CM_PWC->FPRC = write_protect;
+    SCB->ICSR = systick_pending;
+    SysTick->CTRL = systick_ctrl;
+    __enable_irq();
+
+    /* Let USB and SysTick run while the asynchronous stop write settles before reading CNTAR (RM §22.3.1). */
+    bsp_delay_us(TMR0_SYNC_US);
+    const uint32_t elapsed_ms = stop_timer_ms(CM_TMR0_1->CNTAR, STOP_TMR0_DIV);
+    g_last_sleep_ms = timed_out || elapsed_ms > full_ms ? full_ms : elapsed_ms;
+    bsp_timebase_advance_ms(g_last_sleep_ms);
+    bsp_status_led_blank(false, bsp_millis());
+    return reason;
+}

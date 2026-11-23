@@ -1,4 +1,9 @@
 option(APP_AUTO_CONFIRM "Confirm the running MCUboot image at startup" ON)
+option(APP_SLEEP_ENABLE "Enable battery-only Stop sleep in the production App" ON)
+set(APP_SLEEP_IDLE_MS "30000" CACHE STRING "Idle time before Stop sleep (ms)")
+set(APP_SLEEP_INTERVAL_MS "30000" CACHE STRING "Single Stop sleep interval (ms)")
+set(APP_SLEEP_BATTERY_CHECK_WAKES "10" CACHE STRING "Timer wakes between battery refresh windows")
+set(APP_SLEEP_AWAKE_WINDOW_MS "3000" CACHE STRING "Awake window for battery refresh (ms)")
 set(APP_VERSION "1.0.0" CACHE STRING "MCUboot application image version")
 hc32_parse_version(APP_VERSION "${APP_VERSION}")
 set(APP_PHASE2_HIL_MODE "0" CACHE STRING "Phase 2 HIL mode: 0=off, 1=storage, 2=pending")
@@ -7,6 +12,7 @@ if(NOT APP_PHASE2_HIL_MODE MATCHES "^[012]$")
 endif()
 
 add_executable(app_firmware
+    ${PROJECT_SOURCE_DIR}/Platform/HC32F460/Src/bsp_low_power.c
     Core/Src/app_confirm.c
     Core/Src/main.cpp
     Core/Src/usb_fw_update.c
@@ -19,6 +25,7 @@ add_executable(app_firmware
     HAL/Hc32SettingsStore.cpp
     DataProc/Src/dp_charger.cpp
     DataProc/Src/dp_power.cpp
+    DataProc/Src/dp_sleep_policy.cpp
     DataProc/Src/dp_system.cpp
     DataProc/Src/dp_update.cpp
     Diagnostics/Src/Diagnostics.cpp
@@ -28,6 +35,7 @@ add_executable(app_firmware
     HAL/Hc32I2cBus.cpp
     HAL/Hc32ChargerSignals.cpp
     HAL/Hc32ExternalWatchdog.cpp
+    HAL/Hc32LowPower.cpp
     HAL/Hc32PowerDevices.cpp
     $<TARGET_OBJECTS:hc32_newlib>
     $<TARGET_OBJECTS:hc32_startup_app>
@@ -48,6 +56,11 @@ target_include_directories(app_firmware PRIVATE
 )
 target_compile_definitions(app_firmware PRIVATE
     APP_AUTO_CONFIRM=$<BOOL:${APP_AUTO_CONFIRM}>
+    APP_SLEEP_ENABLE=$<BOOL:${APP_SLEEP_ENABLE}>
+    APP_SLEEP_IDLE_MS=${APP_SLEEP_IDLE_MS}U
+    APP_SLEEP_INTERVAL_MS=${APP_SLEEP_INTERVAL_MS}U
+    APP_SLEEP_BATTERY_CHECK_WAKES=${APP_SLEEP_BATTERY_CHECK_WAKES}U
+    APP_SLEEP_AWAKE_WINDOW_MS=${APP_SLEEP_AWAKE_WINDOW_MS}U
     APP_PHASE2_HIL_MODE=${APP_PHASE2_HIL_MODE}
     APP_VERSION_MAJOR=${APP_VERSION_MAJOR_VALUE}
     APP_VERSION_MINOR=${APP_VERSION_MINOR_VALUE}

@@ -1,6 +1,7 @@
 #ifndef APP_DIAGNOSTICS_DIAGNOSTICS_H
 #define APP_DIAGNOSTICS_DIAGNOSTICS_H
 #include "DataProc.h"
+#include "SleepPolicy.h"
 
 namespace app {
 inline constexpr uint32_t DiagnosticsPeriodMs = 5000U;
@@ -11,12 +12,16 @@ struct DiagnosticsSnapshot {
     dp::UpdateState update{};
     dp::ChargerState charger{};
     dp::PowerState power{};
+    dp::SleepDiagnostics sleep{};
 };
 class Diagnostics final : public DataNode {
   public:
     explicit constexpr Diagnostics(DiagnosticsSnapshot& snapshot) : snapshot_(snapshot) {}
     bool init(DataBroker& broker, uint32_t now_ms);
     int onEvent(EventParam* event) override;
+    void setSleep(const dp::SleepDiagnostics& sleep) {
+        snapshot_.sleep = sleep;
+    }
 
   private:
     DiagnosticsSnapshot& snapshot_;

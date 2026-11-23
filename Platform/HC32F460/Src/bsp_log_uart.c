@@ -47,9 +47,23 @@ size_t bsp_log_uart_write(const char* data, size_t size) {
         return 0U;
     return USART_UART_Trans(BSP_LOG_UART, data, (uint32_t)size, BSP_LOG_UART_TIMEOUT) == LL_OK ? size : 0U;
 }
+
+bool bsp_log_uart_drain(void) {
+    if (!g_log_uart_ready)
+        return true;
+    for (uint32_t i = 0U; i < BSP_LOG_UART_TIMEOUT; ++i) {
+        if (USART_GetStatus(BSP_LOG_UART, USART_FLAG_TX_CPLT) == SET)
+            return true;
+    }
+    return false;
+}
 #else
 bool bsp_log_uart_init(void) {
     return false;
+}
+
+bool bsp_log_uart_drain(void) {
+    return true;
 }
 
 size_t bsp_log_uart_write(const char* data, size_t size) {

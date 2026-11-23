@@ -30,6 +30,13 @@ uint32_t bsp_millis(void) {
     return g_milliseconds;
 }
 
+void bsp_timebase_advance_ms(uint32_t ms) {
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    g_milliseconds += ms;
+    __set_PRIMASK(primask);
+}
+
 void bsp_delay_ms(uint32_t milliseconds) {
     if (!g_timebase_ready)
         return;
