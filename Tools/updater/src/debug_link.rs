@@ -22,6 +22,8 @@ pub enum Command {
     RegRead = 0x30,
     Reboot = 0x40,
     Stats = 0x41,
+    DischargeLogGet = 0x42,
+    DischargeLogClear = 0x43,
     EvtTelemetry = 0x80,
     EvtLog = 0x81,
 }
@@ -41,6 +43,8 @@ impl TryFrom<u8> for Command {
             0x30 => Self::RegRead,
             0x40 => Self::Reboot,
             0x41 => Self::Stats,
+            0x42 => Self::DischargeLogGet,
+            0x43 => Self::DischargeLogClear,
             0x80 => Self::EvtTelemetry,
             0x81 => Self::EvtLog,
             _ => return Err(Error::Invalid("unknown command")),
@@ -52,7 +56,10 @@ impl Command {
         matches!(self, Self::EvtTelemetry | Self::EvtLog)
     }
     fn idempotent(self) -> bool {
-        !matches!(self, Self::ConfigSet | Self::ConfigReset | Self::Reboot)
+        !matches!(
+            self,
+            Self::ConfigSet | Self::ConfigReset | Self::Reboot | Self::DischargeLogClear
+        )
     }
 }
 
@@ -174,10 +181,12 @@ impl Frame {
         if self.flags == 0 {
             let bytes = &self.payload;
             match self.command {
-                Command::Hello | Command::TelemetryGet | Command::ConfigReset | Command::Stats => {
-                    exact(bytes, 0)?
-                }
-                Command::ConfigList => exact(bytes, 1)?,
+                Command::Hello
+                | Command::TelemetryGet
+                | Command::ConfigReset
+                | Command::Stats
+                | Command::DischargeLogClear => exact(bytes, 0)?,
+                Command::ConfigList | Command::DischargeLogGet => exact(bytes, 1)?,
                 Command::ConfigGet => exact(bytes, 2)?,
                 Command::ConfigSet => exact(bytes, 6)?,
                 Command::StreamSet => {
@@ -808,6 +817,72 @@ pub struct ConfigEntry {
     pub name: String,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DischargeRecord {
+    pub elapsed_s: u32,
+    pub soc_percent: u8,
+    pub remaining_mah: u16,
+    pub voltage_mv: u16,
+    pub boot_index: u8,
+    pub flags: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DischargeLog {
+    pub ended: bool,
+    pub dropped: u32,
+    pub records: Vec<DischargeRecord>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DischargePageHeader {
+    total: u8,
+    ended: bool,
+    dropped: u32,
+}
+
+fn decode_discharge_page(
+    bytes: &[u8],
+    start: u8,
+) -> Result<(DischargePageHeader, Vec<DischargeRecord>), Error> {
+    const HEADER_SIZE: usize = 8;
+    const RECORD_SIZE: usize = 11;
+    if bytes.len() < HEADER_SIZE || bytes[0] != 2 || bytes[3] > 1 {
+        return Err(Error::Invalid("invalid discharge log header"));
+    }
+    let total = bytes[1];
+    let count = bytes[2];
+    if total > 48
+        || u16::from(start) + u16::from(count) > u16::from(total)
+        || (start < total && count == 0)
+    {
+        return Err(Error::Invalid("invalid discharge log page progress"));
+    }
+    exact(bytes, HEADER_SIZE + usize::from(count) * RECORD_SIZE)?;
+    let mut records = Vec::with_capacity(usize::from(count));
+    for record in bytes[HEADER_SIZE..].as_chunks::<RECORD_SIZE>().0 {
+        if record[4] > 100 || record[10] & !15 != 0 {
+            return Err(Error::Invalid("invalid discharge log record"));
+        }
+        records.push(DischargeRecord {
+            elapsed_s: u32_at(record, 0),
+            soc_percent: record[4],
+            remaining_mah: u16_at(record, 5),
+            voltage_mv: u16_at(record, 7),
+            boot_index: record[9],
+            flags: record[10],
+        });
+    }
+    Ok((
+        DischargePageHeader {
+            total,
+            ended: bytes[3] == 1,
+            dropped: u32_at(bytes, 4),
+        },
+        records,
+    ))
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConfigPage {
     pub total: u8,
     pub entries: Vec<ConfigEntry>,
@@ -1053,6 +1128,32 @@ impl<T: Transport> DebugClient<T> {
     }
     pub fn config_reset(&mut self) -> Result<(), Error> {
         exact(&self.request(Command::ConfigReset, vec![])?, 0)
+    }
+    pub fn discharge_log(&mut self) -> Result<DischargeLog, Error> {
+        let mut records = Vec::new();
+        let mut header = None;
+        loop {
+            let start = records.len() as u8;
+            let (page, entries) = decode_discharge_page(
+                &self.request(Command::DischargeLogGet, vec![start])?,
+                start,
+            )?;
+            if header.is_some_and(|header| header != page) {
+                return Err(Error::Invalid("discharge log changed during paging"));
+            }
+            header = Some(page);
+            records.extend(entries);
+            if records.len() == usize::from(page.total) {
+                return Ok(DischargeLog {
+                    ended: page.ended,
+                    dropped: page.dropped,
+                    records,
+                });
+            }
+        }
+    }
+    pub fn discharge_log_clear(&mut self) -> Result<(), Error> {
+        exact(&self.request(Command::DischargeLogClear, vec![])?, 0)
     }
     pub fn unlock(&mut self, serial: &str) -> Result<u16, Error> {
         if serial.is_empty() || serial.len() > MAX_PAYLOAD - 1 || !serial.is_ascii() {

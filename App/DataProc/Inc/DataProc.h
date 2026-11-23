@@ -143,9 +143,14 @@ class PowerNode final : public ValueNode<PowerState> {
     explicit constexpr PowerNode(hal::PowerDevices& devices) : devices_(devices) {}
     bool init(DataBroker& broker, uint32_t now_ms);
     int onEvent(EventParam* event) override;
+    /** Returns the sequence of completed device refreshes, including failed battery reads. */
+    uint32_t refreshCount() const {
+        return refresh_count_;
+    }
 
   private:
     hal::PowerDevices& devices_;
+    uint32_t refresh_count_ = 0U;
     uint8_t charger_ticks_ = 0U;
     SettingsState settings_{};
     void refreshDevices();

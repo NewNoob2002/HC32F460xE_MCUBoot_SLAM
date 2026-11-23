@@ -2,6 +2,7 @@
 #define APP_DEBUG_DEBUGSERVICE_H
 #include "DataProc.h"
 #include "DebugCodec.h"
+#include "DischargeLog.h"
 #include "I2cBus.h"
 
 namespace debug {
@@ -20,7 +21,9 @@ enum class Status : uint16_t {
 /** Main-loop service. USB ISR callbacks never call the broker, settings store or I2C bus. */
 class Service final : public DataNode {
   public:
-    constexpr Service(dp::SettingsNode& settings, hal::I2cBus& bus) : settings_(settings), bus_(bus) {}
+    /** Binds the maintenance service to App settings, device reads, and optional discharge logging. */
+    constexpr Service(dp::SettingsNode& settings, hal::I2cBus& bus, dp::DischargeLog* discharge_log = nullptr)
+        : settings_(settings), bus_(bus), discharge_log_(discharge_log) {}
     bool init(DataBroker& broker, const char* serial, uint32_t reset_cause);
     void receive(const uint8_t* data, std::size_t length, uint32_t now_ms);
     void reset();
@@ -43,6 +46,7 @@ class Service final : public DataNode {
     };
     dp::SettingsNode& settings_;
     hal::I2cBus& bus_;
+    dp::DischargeLog* discharge_log_;
     Parser parser_{};
     const char* serial_ = nullptr;
     uint32_t reset_cause_ = 0U;
@@ -63,6 +67,10 @@ class Service final : public DataNode {
     void dispatch(const Frame& request, uint32_t now_ms);
     static std::size_t powerControlSnapshot(uint8_t* output, const dp::PowerState& power);
     Status settingsRequest(const Frame& request, uint8_t* payload, std::size_t& length);
+#if APP_DISCHARGE_LOG
+    /** Writes one bounded page of records after the response status. */
+    Status dischargeLogPage(uint8_t start, uint8_t* payload, std::size_t& length) const;
+#endif
     std::size_t snapshot(uint8_t* output, uint32_t now_ms);
     bool send(uint8_t command, uint8_t flags, uint32_t sequence, const uint8_t* payload, std::size_t length);
 };

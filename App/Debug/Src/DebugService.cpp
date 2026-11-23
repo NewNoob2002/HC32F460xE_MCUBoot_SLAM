@@ -3,6 +3,11 @@
 #include "usb_debug_link.h"
 
 namespace {
+#if APP_DISCHARGE_LOG
+constexpr uint8_t DischargeLogGet = 0x42U;
+constexpr uint8_t DischargeLogClear = 0x43U;
+constexpr uint32_t DischargeLogCapability = 1U << 6U;
+#endif
 void receiveUsb(void* context, const uint8_t* data, std::size_t length, uint32_t now_ms) {
     static_cast<debug::Service*>(context)->receive(data, length, now_ms);
 }
@@ -284,6 +289,31 @@ Status Service::settingsRequest(const Frame& r, uint8_t* payload, std::size_t& l
     }
     return status;
 }
+#if APP_DISCHARGE_LOG
+Status Service::dischargeLogPage(uint8_t start, uint8_t* payload, std::size_t& length) const {
+    constexpr std::size_t HeaderSize = 8U;
+    constexpr std::size_t RecordsPerPage = (MaxPayload - 2U - HeaderSize) / dp::DischargeLog::RecordSize;
+    const uint8_t total = discharge_log_->count();
+    if (start > total)
+        return Status::OutOfRange;
+
+    // Header: version, total, page count, ended, dropped (LE32), followed by 11-byte records.
+    const auto available = static_cast<std::size_t>(total - start);
+    const auto count = static_cast<uint8_t>(available < RecordsPerPage ? available : RecordsPerPage);
+    payload[length++] = dp::DischargeLog::Version;
+    payload[length++] = total;
+    payload[length++] = count;
+    payload[length++] = discharge_log_->ended() ? 1U : 0U;
+    write32(payload + length, discharge_log_->dropped());
+    length += 4U;
+    for (uint8_t i = 0U; i < count; ++i) {
+        const auto* record = discharge_log_->record(static_cast<uint8_t>(start + i));
+        std::memcpy(payload + length, record, dp::DischargeLog::RecordSize);
+        length += dp::DischargeLog::RecordSize;
+    }
+    return Status::Ok;
+}
+#endif
 void Service::dispatch(const Frame& r, uint32_t now_ms) {
     uint8_t payload[MaxPayload]{};
     std::size_t length = 2U;
@@ -305,7 +335,12 @@ void Service::dispatch(const Frame& r, uint32_t now_ms) {
                 payload[length++] = 0U;
                 write16(payload + length, MaxPayload);
                 length += 2U;
-                write32(payload + length, 0x3FU);
+                uint32_t capabilities = 0x3FU;
+#if APP_DISCHARGE_LOG
+                if (discharge_log_ != nullptr)
+                    capabilities |= DischargeLogCapability;
+#endif
+                write32(payload + length, capabilities);
                 length += 4U;
                 write16(payload + length, 1U);
                 length += 2U;
@@ -375,6 +410,23 @@ void Service::dispatch(const Frame& r, uint32_t now_ms) {
                 }
             }
             break;
+#if APP_DISCHARGE_LOG
+        case DischargeLogGet:
+            if (require(1U))
+                status = discharge_log_ == nullptr ? Status::UnknownCommand
+                                                   : dischargeLogPage(r.payload[0], payload, length);
+            break;
+        case DischargeLogClear:
+            if (require(0U)) {
+                if (discharge_log_ == nullptr)
+                    status = Status::UnknownCommand;
+                else if (!unlocked_)
+                    status = Status::Locked;
+                else if (!discharge_log_->clear())
+                    status = Status::StorageError;
+            }
+            break;
+#endif
         default:
             status = Status::UnknownCommand;
             break;

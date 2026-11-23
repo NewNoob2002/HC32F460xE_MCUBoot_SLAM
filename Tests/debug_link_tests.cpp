@@ -17,9 +17,9 @@ usb_debug_reset_fn reset_callback;
 bool link_reset = false;
 uint32_t events = 0U;
 uint8_t event_slots = 3U;
-class Store final : public hal::SettingsStore {
+template <std::size_t Size = dp::SettingsNode::BlobSize> class Store final : public hal::SettingsStore {
   public:
-    std::array<uint8_t, dp::SettingsNode::BlobSize> blob{};
+    std::array<uint8_t, Size> blob{};
     bool exists = false;
     bool fail = false;
     unsigned writes = 0U;
@@ -117,7 +117,7 @@ void codecTests() {
     assert(parser.feed(bytes, small, consumed, frame) == debug::ParseResult::Ready);
 }
 void settingsTests() {
-    Store store;
+    Store<> store;
     {
         DataBroker broker;
         dp::SettingsNode settings(store);
@@ -192,19 +192,22 @@ void settingsTests() {
 }
 struct Fixture {
     DataBroker broker;
-    Store store;
+    Store<> store;
     dp::SettingsNode settings{store};
+    Store<dp::DischargeLog::BlobSize> discharge_store;
+    dp::DischargeLog discharge{discharge_store};
     FakeI2cBus bus;
     Provider<dp::PowerState> power;
     Provider<dp::ChargerState> charger;
     Provider<dp::UpdateState> update;
     Provider<dp::SystemState> system;
-    debug::Service service{settings, bus};
+    debug::Service service{settings, bus, &discharge};
     uint32_t sequence = 0U;
     Fixture() {
         response_size = 0U;
         event_size = 0U;
         events = 0U;
+        discharge.init(0U);
         assert(settings.init(broker));
         assert(power.init(broker, dp::names::Power, DataNode::EVENT_PULL) == DataNode::RES_OK);
         assert(charger.init(broker, dp::names::Charger, DataNode::EVENT_PULL) == DataNode::RES_OK);
@@ -240,7 +243,7 @@ struct Fixture {
 void dispatchTests() {
     Fixture f;
     const auto hello = f.request(1U);
-    assert(hello.length == 12U && hello.payload[2] == 1U && debug::read32(hello.payload + 6U) == 63U);
+    assert(hello.length == 12U && hello.payload[2] == 1U && debug::read32(hello.payload + 6U) == 127U);
     f.request(0x7FU, nullptr, 0U, debug::Status::UnknownCommand);
     uint8_t set[] = {2U, 0U, 0U, 0U, 0U, 0U};
     debug::write32(set + 2U, 900U);
@@ -501,10 +504,63 @@ void batteryTelemetryTests() {
     }
     assert(found && charger_found && control_tags == 3U && at == r.length);
 }
+/** Checks bounded paging, record encoding, unlock, and persistent clear. */
+void dischargeLogTests() {
+    using Log = dp::DischargeLog;
+    Fixture f;
+    uint8_t start = 0U;
+    auto page = f.request(0x42U, &start, 1U);
+    assert(page.length == 10U && page.payload[2] == Log::Version && page.payload[3] == 0U);
+    f.request(0x42U, nullptr, 0U, debug::Status::BadFrame);
+    f.request(0x43U, &start, 1U, debug::Status::BadFrame);
+    f.request(0x43U, nullptr, 0U, debug::Status::Locked);
+
+    hal::BatteryTelemetry pack{};
+    pack.relative_soc_percent = 80U;
+    pack.remaining_capacity = 1800U;
+    pack.voltage_mv = 7800U;
+    for (unsigned i = 0U; i < Log::Capacity; ++i) {
+        f.discharge.init(0U);
+        assert(f.discharge.poll(1000U, Log::Supply::Battery, true, &pack));
+    }
+    assert(f.discharge.poll(2000U, Log::Supply::External, true, &pack));
+    assert(f.discharge.poll(3000U, Log::Supply::External, true, &pack));
+    page = f.request(0x42U, &start, 1U);
+    assert(page.length == 252U && page.payload[2] == Log::Version);
+    assert(page.payload[3] == Log::Capacity && page.payload[4] == 22U);
+    assert(page.payload[5] == 1U && debug::read32(page.payload + 6U) == 1U);
+    const auto* first = page.payload + 10U;
+    assert(debug::read32(first) == 0U && first[4] == 80U && debug::read16(first + 5U) == 1800U);
+    assert(debug::read16(first + 7U) == 7800U && first[9] == 0U && first[10] == Log::Started);
+    start = 22U;
+    page = f.request(0x42U, &start, 1U);
+    assert(page.length == 252U && page.payload[3] == Log::Capacity && page.payload[4] == 22U);
+    assert(debug::read32(page.payload + 10U) == 22U && page.payload[19] == 22U);
+    assert(page.payload[20] == Log::AfterReset);
+    start = 44U;
+    page = f.request(0x42U, &start, 1U);
+    assert(page.length == 54U && page.payload[3] == Log::Capacity && page.payload[4] == Log::Capacity - start);
+    const auto* last = page.payload + page.length - Log::RecordSize;
+    assert(debug::read32(last) == Log::Capacity - 1U && last[9] == Log::Capacity - 1U && last[10] == Log::AfterReset);
+    start = Log::Capacity + 1U;
+    f.request(0x42U, &start, 1U, debug::Status::OutOfRange);
+
+    f.unlock();
+    f.discharge_store.fail = true;
+    f.request(0x43U, nullptr, 0U, debug::Status::StorageError);
+    assert(f.discharge.count() == Log::Capacity && f.discharge.ended());
+    f.discharge_store.fail = false;
+    assert(f.request(0x43U).length == 2U);
+    f.discharge.init(0U);
+    assert(f.discharge.count() == 0U && f.discharge.dropped() == 0U && !f.discharge.ended());
+    assert(f.store.writes == 0U);
+}
+
 int main() {
     codecTests();
     settingsTests();
     dispatchTests();
     batteryTelemetryTests();
+    dischargeLogTests();
     return 0;
 }

@@ -320,12 +320,19 @@ add_test(
 
 add_library(debug_crc STATIC ${PROJECT_SOURCE_DIR}/components/fw_update/src/protocol.c)
 target_include_directories(debug_crc PUBLIC ${PROJECT_SOURCE_DIR}/components/fw_update/include)
+add_library(app_discharge_log STATIC ${PROJECT_SOURCE_DIR}/App/DataProc/Src/dp_discharge_log.cpp)
+app_cpp_options(app_discharge_log)
+target_link_libraries(app_discharge_log PUBLIC debug_crc)
+add_executable(dp_discharge_log_tests dp_discharge_log_tests.cpp)
+target_link_libraries(dp_discharge_log_tests PRIVATE app_discharge_log)
+add_test(NAME dp_discharge_log COMMAND dp_discharge_log_tests)
 add_library(app_debug_logic STATIC
     ${PROJECT_SOURCE_DIR}/App/Debug/Src/DebugCodec.cpp
     ${PROJECT_SOURCE_DIR}/App/Debug/Src/DebugService.cpp
     ${PROJECT_SOURCE_DIR}/App/DataProc/Src/dp_settings.cpp)
 app_cpp_options(app_debug_logic)
-target_link_libraries(app_debug_logic PUBLIC debug_crc app_test_framework)
+target_compile_definitions(app_debug_logic PUBLIC APP_DISCHARGE_LOG=1)
+target_link_libraries(app_debug_logic PUBLIC app_discharge_log app_test_framework)
 add_executable(debug_link_tests debug_link_tests.cpp
     ${PROJECT_SOURCE_DIR}/App/DataProc/Src/dp_charger.cpp)
 app_cpp_options(debug_link_tests)
@@ -394,6 +401,8 @@ set(HC32_PROJECT_TEST_TARGETS
     fw_update_fake_device
     usb_fw_update_tests
     debug_crc
+    app_discharge_log
+    dp_discharge_log_tests
     app_debug_logic
     debug_link_tests
     usb_debug_link_tests

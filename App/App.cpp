@@ -62,6 +62,9 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
     bsp_status_led_set_mode(BSP_STATUS_LED_MODE_APP_IDLE);
     // Settings fall back to defaults without storage; keep running but report it once the log sink exists.
     const bool settings_storage_ready = settings_store_.init();
+#if APP_DISCHARGE_LOG
+    discharge_log_.init(bsp_millis());
+#endif
     if (!settings_.init(broker_))
         bsp_panic("app settings init failed");
     (void)power_.init(broker_, bsp_millis());
@@ -119,7 +122,22 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
         // reset lets MCUboot revert to the previous image.
         if (system_.confirmAfterHost(update_.state().usb.configured != 0U, APP_AUTO_CONFIRM != 0) != 0)
             bsp_panic("app image confirm failed");
+#if APP_DISCHARGE_LOG
+        const uint32_t power_refresh = power_.refreshCount();
+#endif
         (void)broker_.handleTimers(now_ms);
+#if APP_DISCHARGE_LOG
+        const auto& log_charger = charger_.state();
+        using Supply = dp::DischargeLog::Supply;
+        const auto supply = !log_charger.valid       ? Supply::Unknown
+                            : log_charger.power_good ? Supply::External
+                                                     : Supply::Battery;
+        const bool refreshed = power_refresh != power_.refreshCount();
+        bool sample_pack = refreshed;
+#if APP_SLEEP_ENABLE
+        // Short-wake refreshes still count for PG debounce. Only log battery samples in awake windows.
+        sample_pack = sample_pack && (!sleep_policy_.fastResleepPending() || supply == Supply::External);
+#endif
         const auto& log_power = power_.state();
         const auto* pack = sample_pack && log_power.battery_status_result[dp::ChargedPackSlot] == hal::Ok
                                ? &log_power.battery_telemetry[dp::ChargedPackSlot]
@@ -187,6 +205,10 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
                 const bool pg = signals_.read(wake_charger) ? wake_charger.power_good : charger_state.power_good;
                 unsigned dlog_count = 0U;
                 const char* dlog_end = "";
+#if APP_DISCHARGE_LOG
+                dlog_count = discharge_log_.count();
+                dlog_end = discharge_log_.ended() ? "E" : "";
+#endif
                 // Raw output avoids a prefix. Hex counters keep the complete line under 160 bytes.
                 // The failure group is total:cause+suppressed, with the cause in decimal.
                 elog_raw("wake t=%" PRIu32 " bits=0x%" PRIx32 " ms=%" PRIu32 " n=%" PRIx32 "/%" PRIx32 "/%" PRIx32

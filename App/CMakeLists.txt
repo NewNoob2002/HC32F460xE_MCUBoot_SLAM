@@ -1,5 +1,6 @@
 option(APP_AUTO_CONFIRM "Confirm the running MCUboot image at startup" ON)
 option(APP_SLEEP_ENABLE "Enable battery-only Stop sleep in the production App" ON)
+option(APP_DISCHARGE_LOG "Enable battery discharge logging for the test build (turn off or review before release)" ON)
 set(APP_SLEEP_IDLE_MS "30000" CACHE STRING "Idle time before Stop sleep (ms)")
 set(APP_SLEEP_INTERVAL_MS "30000" CACHE STRING "Single Stop sleep interval (ms)")
 set(APP_SLEEP_BATTERY_CHECK_WAKES "10" CACHE STRING "Timer wakes between battery refresh windows")
@@ -56,6 +57,7 @@ target_include_directories(app_firmware PRIVATE
 )
 target_compile_definitions(app_firmware PRIVATE
     APP_AUTO_CONFIRM=$<BOOL:${APP_AUTO_CONFIRM}>
+    APP_DISCHARGE_LOG=$<BOOL:${APP_DISCHARGE_LOG}>
     APP_SLEEP_ENABLE=$<BOOL:${APP_SLEEP_ENABLE}>
     APP_SLEEP_IDLE_MS=${APP_SLEEP_IDLE_MS}U
     APP_SLEEP_INTERVAL_MS=${APP_SLEEP_INTERVAL_MS}U
@@ -67,6 +69,9 @@ target_compile_definitions(app_firmware PRIVATE
     APP_VERSION_REVISION=${APP_VERSION_REVISION_VALUE}
     APP_VERSION_BUILD=${APP_VERSION_BUILD_VALUE}
 )
+if(APP_DISCHARGE_LOG)
+    target_sources(app_firmware PRIVATE DataProc/Src/dp_discharge_log.cpp)
+endif()
 target_include_directories(app_firmware SYSTEM PRIVATE
     ${PROJECT_SOURCE_DIR}/components/cherryusb/common
     ${PROJECT_SOURCE_DIR}/components/cherryusb/core

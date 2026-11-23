@@ -46,6 +46,7 @@ void PowerNode::refreshDevices() {
         CORE_DEBUG_PRINTF("bus recovered, total=%lu last_error=%d", static_cast<unsigned long>(recoveries),
                           devices_.lastRecoveryError());
     state_.bus_recoveries = recoveries;
+    ++refresh_count_;
 }
 void PowerNode::updateInputLimit() {
     const uint16_t previous = state_.source_limit_ma;

@@ -27,7 +27,13 @@ class App final {
     hal::Hc32ChargerSignals signals_{};
     hal::Hc32SettingsStore settings_store_{};
     dp::SettingsNode settings_{settings_store_};
+#if APP_DISCHARGE_LOG
+    hal::Hc32SettingsStore discharge_store_{"app.discharge"};
+    dp::DischargeLog discharge_log_{discharge_store_};
+    debug::Service debug_{settings_, bus_, &discharge_log_};
+#else
     debug::Service debug_{settings_, bus_};
+#endif
     dp::PowerNode power_{power_devices_};
     dp::ChargerNode charger_{signals_};
     dp::SystemNode system_{watchdog_};

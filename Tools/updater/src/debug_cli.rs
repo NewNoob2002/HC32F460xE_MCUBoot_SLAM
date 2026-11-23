@@ -25,6 +25,8 @@ enum Command {
     ConfigGet(Key),
     ConfigSet(Key, i32),
     ConfigReset,
+    DischargeLog,
+    DischargeLogClear,
     RegRead { device: u8, reg: u8, len: u8 },
     Stats,
     Reboot,
@@ -46,7 +48,10 @@ struct MonitorOptions {
 
 impl Command {
     fn mutates(&self) -> bool {
-        matches!(self, Self::ConfigSet(..) | Self::ConfigReset | Self::Reboot)
+        matches!(
+            self,
+            Self::ConfigSet(..) | Self::ConfigReset | Self::DischargeLogClear | Self::Reboot
+        )
     }
 }
 
@@ -82,6 +87,10 @@ pub(crate) fn parse(args: impl Iterator<Item = String>) -> Result<Arguments, ()>
             Command::ConfigSet(parse_key(key)?, parse_value(value)?)
         }
         [command, operation] if command == "config" && operation == "reset" => Command::ConfigReset,
+        [command] if command == "discharge-log" => Command::DischargeLog,
+        [command, operation] if command == "discharge-log" && operation == "clear" => {
+            Command::DischargeLogClear
+        }
         [command, device, reg, len] if command == "reg-read" => {
             let device = u8::try_from(parse_number(device)?).map_err(|_| ())?;
             let reg = u8::try_from(parse_number(reg)?).map_err(|_| ())?;
@@ -244,6 +253,49 @@ pub(crate) fn run(arguments: Arguments) -> CliResult<()> {
             unlock(&mut client, &serial, arguments.yes, "reset all settings")?;
             client.config_reset()?;
             println!("settings reset");
+        }
+        Command::DischargeLog => {
+            let log = client.discharge_log()?;
+            let session = if log.records.is_empty() {
+                "empty"
+            } else if log.ended {
+                "ended"
+            } else {
+                "active"
+            };
+            println!("session={session} dropped={}", log.dropped);
+            println!(
+                "{:>5}  {:>16}  {:>5}  {:>13}  {:>10}  {:>10}  {:>5}",
+                "index", "elapsed", "SOC %", "remaining mAh", "voltage mV", "boot_index", "flags"
+            );
+            for (index, record) in log.records.iter().enumerate() {
+                let elapsed = record.elapsed_s;
+                let time = format!(
+                    "{} {:02}:{:02}:{:02}",
+                    elapsed / 86400,
+                    (elapsed / 3600) % 24,
+                    (elapsed / 60) % 60,
+                    elapsed % 60
+                );
+                println!(
+                    "{index:>5}  {time:>16}  {:>5}  {:>13}  {:>10}  {:>10}   0x{:02x}",
+                    record.soc_percent,
+                    record.remaining_mah,
+                    record.voltage_mv,
+                    record.boot_index,
+                    record.flags
+                );
+            }
+        }
+        Command::DischargeLogClear => {
+            unlock(
+                &mut client,
+                &serial,
+                arguments.yes,
+                "clear the discharge log",
+            )?;
+            client.discharge_log_clear()?;
+            println!("discharge log cleared");
         }
         Command::RegRead { device, reg, len } => {
             let bytes = client.reg_read(device, reg, len)?;
@@ -435,11 +487,15 @@ pub(crate) fn usage() {
         "  hc32-updater debug --serial <USB-serial> reg-read <device 0..3> <register> <length 1..32>"
     );
     eprintln!("  hc32-updater debug --serial <USB-serial> stats");
+    eprintln!("  hc32-updater debug --serial <USB-serial> discharge-log");
+    eprintln!("  hc32-updater debug --serial <USB-serial> discharge-log clear [--yes]");
     eprintln!("  hc32-updater debug --serial <USB-serial> reboot [--yes]");
     eprintln!(
         "  Debug keys: CONFIG_LIST name, decimal, or 0x hexadecimal; values: signed decimal or 0x hexadecimal."
     );
-    eprintln!("  --yes skips confirmation for debug config set/reset and reboot only.");
+    eprintln!(
+        "  --yes skips confirmation for debug config set/reset, discharge-log clear and reboot."
+    );
 }
 
 #[cfg(test)]
@@ -482,6 +538,8 @@ mod tests {
                 Command::ConfigSet(Key::Number(2), 500),
             ),
             (vec!["config", "reset"], Command::ConfigReset),
+            (vec!["discharge-log"], Command::DischargeLog),
+            (vec!["discharge-log", "clear"], Command::DischargeLogClear),
             (
                 vec!["reg-read", "0x3", "0xff", "32"],
                 Command::RegRead {
@@ -542,6 +600,7 @@ mod tests {
         for args in [
             vec!["--yes", "config", "set", "2", "500"],
             vec!["config", "reset", "--yes"],
+            vec!["discharge-log", "clear", "--yes"],
             vec!["reboot", "--yes"],
         ] {
             let mut args = args;
@@ -566,6 +625,7 @@ mod tests {
             &["--serial", "SN", "unknown"],
             &["--serial", "SN", "info", "--yes"],
             &["--serial", "SN", "stats", "--yes"],
+            &["--serial", "SN", "discharge-log", "--yes"],
             &["--serial", "SN", "config", "list", "--yes"],
             &["--serial", "SN", "reboot", "--yes", "--yes"],
             &["--serial", "SN", "config"],
