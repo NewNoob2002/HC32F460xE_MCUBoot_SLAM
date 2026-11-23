@@ -139,12 +139,17 @@ V1.1 I2C2 uses PA3/SCL and PA2/SDA at 100 kHz. PA9 is hard-tied to 3V3 through
 The HC32 USB device port asserts software VBUS-valid after core reset and
 before connection. PA4 is MP2762A INT#, and PA5 is PG (inverted ACOK#).
 PA7/PB0/PB1 ADC telemetry no longer exists; future telemetry comes from
-MP2762A/BQ40Z50 registers. LEDs are active-low red PB6 and blue PB5;
-the production App shows charging/full/low-battery patterns selected by
-`dp::batteryLedMode()` (BQ40Z50 current, FC flag and lowest pack SOC, plus
-charger PG), while update progress and errors keep priority. APP_PRIMARY's
-red+blue heartbeat is only used by the Phase 2 HIL build, and the cyan mode has
-been removed.
+MP2762A/BQ40Z50 registers. The LEDs are active-low red PB6 and blue PB5.
+The production App keeps both LEDs off before the first pack read and on
+battery power above 20% J2 SOC. Red shows a heartbeat at 10–20%, a fast blink
+below 10%, and a double blink with no J2 pack. Charging blinks blue at
+500 ms on/off during MP2762A fast charge and 1,000 ms on/off otherwise. The
+BQ40Z50 FC flag or MP2762A charge-done state selects solid blue. PA8 button
+and power-good Stop wakes show solid blue for 200 ms. Timer wakes add no
+indication. USB update activity and errors take priority over the wake flash,
+and manual override still applies except during errors. APP_PRIMARY's red+blue
+heartbeat is used only by the Phase 2 HIL build. The cyan diagnostic mode was
+removed.
 Implementation gates remain in `APP_CHARGER_PLAN.md`.
 
 Debug Boot and Application EasyLogger output is mirrored to the existing UART

@@ -42,8 +42,12 @@ Allowed values: `NOT_STARTED`, `IN_PROGRESS`, `BLOCKED`, `READY_FOR_REVIEW`, `PA
   DataBroker uses fixed arrays, embedded timers and typed DataProc readers.
   Watchdog/USB poll directly every pass; Charger uses 100 ms and Diagnostics
   5000 ms timers. Boot/components/shared BSP and shared App C sources stay C.
-- V1.1 has red PB6/blue PB5 LEDs only; APP_PRIMARY uses red+blue heartbeat.
-  The cyan diagnostic mode was removed.
+- V1.1 has red PB6 and blue PB5 LEDs. The production App is dark above 20%
+  SOC on battery power or while its first pack read is pending. Charging
+  blinks blue at 500 ms on/off for fast charge and 1,000 ms on/off otherwise.
+  A full pack and a PA8 or power-good Stop wake both show solid blue, with
+  the wake flash lasting 200 ms. The Phase 2 HIL APP_PRIMARY mode uses a
+  red+blue heartbeat. The cyan diagnostic mode was removed.
 - `App/Diagnostics` retains power-device startup results, uptime, loop/report
   counts, watchdog state and USB runtime state without heap, persistence or RTOS.
 - The C++ rewrite passes HostTests 24/24, Debug image/WinUSB/syscall gates, Phase2
