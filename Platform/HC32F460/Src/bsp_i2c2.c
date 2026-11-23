@@ -17,10 +17,12 @@
  * a dead bus cannot stall the cooperative loop for seconds. */
 #define BSP_I2C2_RECOVERY_INTERVAL_MS 1000UL
 
+static bool g_init_attempted;
 static bool g_ready;
 static bool g_bus_fault;
 static uint32_t g_last_recovery_ms;
 static uint32_t g_recoveries;
+static int g_last_recovery_error;
 
 static bool status_is_set(uint32_t flag) {
     return I2C_GetStatus(BSP_I2C2, flag) == SET;
@@ -100,6 +102,8 @@ static int start_transfer(uint8_t address, uint8_t direction) {
 
     if (bus != BSP_I2C2_OK)
         return bus;
+    if (!g_ready)
+        return BSP_I2C2_ERR_NOT_READY;
     I2C_Cmd(BSP_I2C2, ENABLE);
     I2C_SWResetCmd(BSP_I2C2, ENABLE);
     I2C_SWResetCmd(BSP_I2C2, DISABLE);
@@ -129,34 +133,49 @@ static int configure(void) {
     int32_t result;
 
     g_ready = false;
-    g_bus_fault = !bus_clear();
+    /* HIL 2026-11-23: a configure failure after bus clear latched NotReady until reboot. */
+    g_bus_fault = true;
+    const bool bus_cleared = bus_clear();
     GPIO_SetFunc(BSP_I2C2_SCL_PORT, BSP_I2C2_SCL_PIN, BSP_I2C2_SCL_FUNCTION);
     GPIO_SetFunc(BSP_I2C2_SDA_PORT, BSP_I2C2_SDA_PIN, BSP_I2C2_SDA_FUNCTION);
     FCG_Fcg1PeriphClockCmd(BSP_I2C2_CLOCK, ENABLE);
     result = I2C_DeInit(BSP_I2C2);
-    if (result != LL_OK)
-        return BSP_I2C2_ERR_INIT_DEINIT;
+    if (result != LL_OK) {
+        g_last_recovery_error = BSP_I2C2_ERR_INIT_DEINIT;
+        return g_last_recovery_error;
+    }
     result = I2C_StructInit(&init);
-    if (result != LL_OK)
-        return BSP_I2C2_ERR_INIT_DEFAULTS;
+    if (result != LL_OK) {
+        g_last_recovery_error = BSP_I2C2_ERR_INIT_DEFAULTS;
+        return g_last_recovery_error;
+    }
     init.u32ClockDiv = I2C_CLK_DIV8;
     init.u32Baudrate = BSP_I2C2_BAUDRATE;
     init.u32SclTime = 3UL;
     result = I2C_Init(BSP_I2C2, &init, &error);
-    if (result != LL_OK)
-        return BSP_I2C2_ERR_INIT;
+    if (result != LL_OK) {
+        g_last_recovery_error = BSP_I2C2_ERR_INIT;
+        return g_last_recovery_error;
+    }
     I2C_BusWaitCmd(BSP_I2C2, ENABLE);
+    g_bus_fault = !bus_cleared;
     g_ready = true;
+    g_last_recovery_error = bus_cleared ? BSP_I2C2_OK : BSP_I2C2_ERR_BUS_BUSY;
     return BSP_I2C2_OK;
 }
 
 int bsp_i2c2_init(void) {
+    g_init_attempted = true;
     g_last_recovery_ms = bsp_millis();
     return configure();
 }
 
 uint32_t bsp_i2c2_recovery_count(void) {
     return g_recoveries;
+}
+
+int bsp_i2c2_last_recovery_error(void) {
+    return g_last_recovery_error;
 }
 
 /* Called before every transfer: a bus marked faulted is cleared and re-initialised once the interval has passed. */
@@ -184,7 +203,7 @@ static int check_bus(void) {
 int bsp_i2c2_probe(uint8_t address) {
     int result;
 
-    if (!g_ready)
+    if (!g_init_attempted)
         return BSP_I2C2_ERR_NOT_READY;
     if (address > 0x7FU)
         return BSP_I2C2_ERR_ARGUMENT;
@@ -202,7 +221,7 @@ int bsp_i2c2_probe(uint8_t address) {
 int bsp_i2c2_write(uint8_t address, const uint8_t* data, uint32_t length) {
     int result;
 
-    if (!g_ready)
+    if (!g_init_attempted)
         return BSP_I2C2_ERR_NOT_READY;
     if (address > 0x7FU || data == NULL || length == 0U)
         return BSP_I2C2_ERR_ARGUMENT;
@@ -227,7 +246,7 @@ int bsp_i2c2_write(uint8_t address, const uint8_t* data, uint32_t length) {
 int bsp_i2c2_read_reg(uint8_t address, uint8_t reg, uint8_t* data, uint32_t length) {
     int result;
 
-    if (!g_ready)
+    if (!g_init_attempted)
         return BSP_I2C2_ERR_NOT_READY;
     if (address > 0x7FU || data == NULL || length == 0U)
         return BSP_I2C2_ERR_ARGUMENT;

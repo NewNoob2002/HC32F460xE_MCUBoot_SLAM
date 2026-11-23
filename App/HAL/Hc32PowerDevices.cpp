@@ -164,4 +164,8 @@ Status Hc32PowerDevices::setChargerState(bool suspended, bool charge) {
 uint32_t Hc32PowerDevices::recoveries() {
     return bus_.recoveries();
 }
+
+int Hc32PowerDevices::lastRecoveryError() {
+    return bus_.lastRecoveryError();
+}
 } // namespace hal

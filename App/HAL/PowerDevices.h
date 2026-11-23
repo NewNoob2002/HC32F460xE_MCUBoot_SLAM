@@ -92,6 +92,8 @@ class PowerDevices {
     virtual Status setChargeCurrent(uint16_t milliamps) = 0;
     virtual Status setChargerState(bool suspended, bool charge) = 0;
     virtual uint32_t recoveries() = 0;
+    /** Platform error from the latest bus recovery attempt, or 0 on success or if unavailable. */
+    virtual int lastRecoveryError() = 0;
 
   protected:
     ~PowerDevices() = default;

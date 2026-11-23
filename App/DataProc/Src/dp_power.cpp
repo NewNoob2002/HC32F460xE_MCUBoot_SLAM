@@ -43,7 +43,8 @@ void PowerNode::refreshDevices() {
     state_.charger_configuration_result = devices_.readChargerConfiguration(&state_.charger_configuration);
     const uint32_t recoveries = devices_.recoveries();
     if (recoveries != state_.bus_recoveries)
-        CORE_DEBUG_PRINTF("bus recovered, total=%lu", static_cast<unsigned long>(recoveries));
+        CORE_DEBUG_PRINTF("bus recovered, total=%lu last_error=%d", static_cast<unsigned long>(recoveries),
+                          devices_.lastRecoveryError());
     state_.bus_recoveries = recoveries;
 }
 void PowerNode::updateInputLimit() {

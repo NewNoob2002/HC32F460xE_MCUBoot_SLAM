@@ -24,6 +24,8 @@ class Hc32PowerDevices final : public PowerDevices {
     Status setChargeCurrent(uint16_t milliamps) override;
     Status setChargerState(bool suspended, bool charge) override;
     uint32_t recoveries() override;
+    /** Forward the underlying bus recovery result. */
+    int lastRecoveryError() override;
 
   private:
     I2cBus& bus_;

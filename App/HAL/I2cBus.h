@@ -15,6 +15,10 @@ class I2cBus {
     virtual uint32_t recoveries() {
         return 0U;
     }
+    /** Platform error from the latest recovery attempt, or 0 on success or if unavailable. */
+    virtual int lastRecoveryError() {
+        return 0;
+    }
 
   protected:
     ~I2cBus() = default;

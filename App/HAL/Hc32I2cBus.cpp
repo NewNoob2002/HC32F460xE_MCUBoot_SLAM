@@ -52,6 +52,9 @@ Status Hc32I2cBus::init() {
 uint32_t Hc32I2cBus::recoveries() {
     return bsp_i2c2_recovery_count();
 }
+int Hc32I2cBus::lastRecoveryError() {
+    return bsp_i2c2_last_recovery_error();
+}
 Status Hc32I2cBus::probe(uint8_t address) {
     return fromBsp(bsp_i2c2_probe(address));
 }

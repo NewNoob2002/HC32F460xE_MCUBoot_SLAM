@@ -11,6 +11,8 @@ class Hc32I2cBus final : public I2cBus {
     Status write(uint8_t address, const uint8_t* data, uint32_t length) override;
     Status readReg(uint8_t address, uint8_t reg, uint8_t* data, uint32_t length) override;
     uint32_t recoveries() override;
+    /** Return the BSP recovery result for diagnostics. */
+    int lastRecoveryError() override;
 };
 } // namespace hal
 

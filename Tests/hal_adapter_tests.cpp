@@ -9,6 +9,11 @@ namespace {
 int result = BSP_I2C2_OK;
 }
 
+/** Stub the BSP recovery diagnostic for the adapter test. */
+extern "C" int bsp_i2c2_last_recovery_error(void) {
+    return result;
+}
+
 extern "C" {
 int bsp_i2c2_init(void) {
     return result;
@@ -67,4 +72,8 @@ int main() {
         assert(bus.readReg(0x08U, 0x01U, &byte, 1U) == test.expected);
     }
     assert(bus.recoveries() == 7U);
+    result = BSP_I2C2_ERR_INIT;
+    assert(bus.lastRecoveryError() == BSP_I2C2_ERR_INIT);
+    result = BSP_I2C2_OK;
+    assert(bus.lastRecoveryError() == BSP_I2C2_OK);
 }
