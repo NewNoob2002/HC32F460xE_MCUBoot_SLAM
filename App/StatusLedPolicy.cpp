@@ -1,13 +1,17 @@
 #include "StatusLedPolicy.h"
 
 namespace app {
-StatusLedPolicy statusLedPolicy(dp::BatteryLedMode battery, usb_fw_update_activity activity, int32_t override_setting) {
-    StatusLedPolicy policy{BSP_STATUS_LED_MODE_APP_UPDATER, false, 0U};
+StatusLedPolicy statusLedPolicy(dp::BatteryLedMode battery, usb_fw_update_activity activity, int32_t override_setting,
+                                bool wake_indication) {
+    StatusLedPolicy policy{BSP_STATUS_LED_MODE_APP_IDLE, false, 0U};
     switch (battery) {
-        case dp::BatteryLedMode::Updater:
+        case dp::BatteryLedMode::Idle:
             break;
-        case dp::BatteryLedMode::Charging:
-            policy.mode = BSP_STATUS_LED_MODE_APP_CHARGING;
+        case dp::BatteryLedMode::FastCharging:
+            policy.mode = BSP_STATUS_LED_MODE_APP_CHARGING_FAST;
+            break;
+        case dp::BatteryLedMode::SlowCharging:
+            policy.mode = BSP_STATUS_LED_MODE_APP_CHARGING_SLOW;
             break;
         case dp::BatteryLedMode::Full:
             policy.mode = BSP_STATUS_LED_MODE_APP_FULL;
@@ -26,6 +30,8 @@ StatusLedPolicy statusLedPolicy(dp::BatteryLedMode battery, usb_fw_update_activi
         policy.mode = BSP_STATUS_LED_MODE_UPDATE;
     else if (activity == USB_FW_UPDATE_ACTIVITY_ERROR)
         policy.mode = BSP_STATUS_LED_MODE_ERROR;
+    else if (wake_indication)
+        policy.mode = BSP_STATUS_LED_MODE_APP_WAKE;
     static constexpr uint8_t Channels[] = {0U, 0U, BSP_STATUS_LED_RED, BSP_STATUS_LED_BLUE,
                                            BSP_STATUS_LED_RED | BSP_STATUS_LED_BLUE};
     policy.override_enabled = policy.mode != BSP_STATUS_LED_MODE_ERROR

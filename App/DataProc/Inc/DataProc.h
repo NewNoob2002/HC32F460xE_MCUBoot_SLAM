@@ -133,9 +133,9 @@ template <class State> class ValueNode : public DataNode {
     }
 };
 
-enum class BatteryLedMode : uint8_t { Updater, Charging, Full, Low, Critical, NoPack };
+enum class BatteryLedMode : uint8_t { Idle, FastCharging, SlowCharging, Full, Low, Critical, NoPack };
 
-/** Idle battery display from the last battery refresh and the charger PG pin. */
+/** Battery display from the latest pack and charger telemetry and the charger PG pin. */
 BatteryLedMode batteryLedMode(const PowerState& power, const ChargerState& charger);
 
 class PowerNode final : public ValueNode<PowerState> {

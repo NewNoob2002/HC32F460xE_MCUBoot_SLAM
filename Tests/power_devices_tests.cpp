@@ -382,28 +382,42 @@ static void chargeLimits() {
         assert((bus.mp_regs[0x08] & 0x10U) == 0U);
     }
 }
-/* LED pattern priorities: unknown -> heartbeat, input power -> charging/full, then the lowest pack SOC. */
+/* The J2 pack, charger status and PG determine the battery display. */
 static void batteryLed() {
     dp::PowerState power{};
     dp::ChargerState charger{};
     power.bus_init_result = hal::Ok;
-    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Updater);
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Idle);
     power.battery_status_result[0] = hal::AddressNack;
     power.battery_status_result[1] = hal::AddressNack;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::NoPack);
     power.battery_status_result[0] = hal::Ok;
     power.battery_telemetry[0].relative_soc_percent = 21U;
-    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Updater);
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Idle);
     power.battery_telemetry[0].relative_soc_percent = 20U;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Low);
     power.battery_telemetry[0].relative_soc_percent = 9U;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Critical);
     power.battery_telemetry[0].current_ma = 21;
-    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Charging);
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::SlowCharging); // Charger read pending.
+    power.charger_status_result = hal::Ok;
+    power.charger_telemetry.status_flags = 0x08U; // CHG_STAT = 2, fast charge.
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::FastCharging);
     power.battery_telemetry[0].current_ma = 0;
     charger.valid = true;
     charger.power_good = true;
-    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Charging);
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::FastCharging);
+    power.charger_status_result = hal::AddressNack;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::SlowCharging); // Ignore stale fast-charge flags.
+    power.charger_status_result = hal::Ok;
+    power.charger_telemetry.status_flags = 0x04U; // CHG_STAT = 1, pre-charge.
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::SlowCharging);
+    power.charger_telemetry.status_flags = 0x00U; // CHG_STAT = 0, no charge with PG asserted.
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::SlowCharging);
+    power.charger_telemetry.status_flags = 0x0CU; // CHG_STAT = 3, charge done.
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Full);
+    power.charger_status_result = hal::AddressNack;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::SlowCharging); // Ignore stale charge-done flags.
     power.battery_telemetry[0].status_flags = 0x0020U;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Full);
     // The output-only pack is never shown: a low or absent 0x0C pack does not change the J2 pattern.

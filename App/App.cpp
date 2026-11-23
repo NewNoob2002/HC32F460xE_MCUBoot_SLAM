@@ -49,7 +49,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
 }
 
 [[noreturn]] void App::runApplication() {
-    bsp_status_led_set_mode(BSP_STATUS_LED_MODE_APP_UPDATER);
+    bsp_status_led_set_mode(BSP_STATUS_LED_MODE_APP_IDLE);
     // Settings fall back to defaults without storage; keep running but report it once the log sink exists.
     const bool settings_storage_ready = settings_store_.init();
     if (!settings_.init(broker_))
@@ -69,6 +69,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
         debug_.log(2U, bsp_millis(), "settings storage unavailable; using defaults");
     debug_.log(3U, bsp_millis(), "app startup complete");
     bsp_write_protection_restore();
+    bool wake_indication = false;
     for (;;) {
         const uint32_t now_ms = bsp_millis();
         system_.poll(now_ms);
@@ -76,7 +77,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
         int32_t override_setting = 0;
         (void)settings_.get(dp::LedOverrideKey, override_setting);
         const auto led = app::statusLedPolicy(dp::batteryLedMode(power_.state(), charger_.state()),
-                                              update_.state().usb.activity, override_setting);
+                                              update_.state().usb.activity, override_setting, wake_indication);
         bsp_status_led_set_override(led.override_enabled, led.override_channels);
         bsp_status_led_set_mode(led.mode);
         // A failed confirm write leaves the image unconfirmed; the panic stops feeding the external watchdog, whose

@@ -1,11 +1,12 @@
 #include "bsp_status_led.h"
 
-#define STATUS_LED_SLOW_PERIOD_MS      1000U
-#define STATUS_LED_SLOW_ON_MS          250U
-#define STATUS_LED_FAST_HALF_PERIOD_MS 100U
-#define STATUS_LED_HEARTBEAT_ON_MS     100U
-#define STATUS_LED_CHARGING_ON_MS      500U
-#define STATUS_LED_DOUBLE_GAP_MS       200U
+#define STATUS_LED_SLOW_PERIOD_MS               1000U
+#define STATUS_LED_SLOW_ON_MS                   250U
+#define STATUS_LED_FAST_HALF_PERIOD_MS          100U
+#define STATUS_LED_HEARTBEAT_ON_MS              100U
+#define STATUS_LED_CHARGING_FAST_HALF_PERIOD_MS 500U
+#define STATUS_LED_CHARGING_SLOW_HALF_PERIOD_MS 1000U
+#define STATUS_LED_DOUBLE_GAP_MS                200U
 
 #if !defined(BOOT_HOST_TEST)
 #include "bsp_board_config.h"
@@ -17,10 +18,13 @@ static uint8_t g_channels;
 static bool g_ready;
 static bool g_override;
 static uint8_t g_override_channels;
+static bool g_blank;
 
 uint8_t bsp_status_led_sample(enum bsp_status_led_mode mode, uint32_t now_ms) {
     switch (mode) {
         case BSP_STATUS_LED_MODE_BOOT:
+        case BSP_STATUS_LED_MODE_APP_FULL:
+        case BSP_STATUS_LED_MODE_APP_WAKE:
             return BSP_STATUS_LED_BLUE;
         case BSP_STATUS_LED_MODE_RECOVERY:
             return now_ms % STATUS_LED_SLOW_PERIOD_MS < STATUS_LED_SLOW_ON_MS ? BSP_STATUS_LED_RED : 0U;
@@ -30,12 +34,10 @@ uint8_t bsp_status_led_sample(enum bsp_status_led_mode mode, uint32_t now_ms) {
             return now_ms % STATUS_LED_SLOW_PERIOD_MS < STATUS_LED_HEARTBEAT_ON_MS
                        ? BSP_STATUS_LED_RED | BSP_STATUS_LED_BLUE
                        : 0U;
-        case BSP_STATUS_LED_MODE_APP_UPDATER:
-            return now_ms % STATUS_LED_SLOW_PERIOD_MS < STATUS_LED_HEARTBEAT_ON_MS ? BSP_STATUS_LED_BLUE : 0U;
-        case BSP_STATUS_LED_MODE_APP_CHARGING:
-            return now_ms % STATUS_LED_SLOW_PERIOD_MS < STATUS_LED_CHARGING_ON_MS ? BSP_STATUS_LED_BLUE : 0U;
-        case BSP_STATUS_LED_MODE_APP_FULL:
-            return BSP_STATUS_LED_BLUE;
+        case BSP_STATUS_LED_MODE_APP_CHARGING_FAST:
+            return (now_ms / STATUS_LED_CHARGING_FAST_HALF_PERIOD_MS) % 2U == 0U ? BSP_STATUS_LED_BLUE : 0U;
+        case BSP_STATUS_LED_MODE_APP_CHARGING_SLOW:
+            return (now_ms / STATUS_LED_CHARGING_SLOW_HALF_PERIOD_MS) % 2U == 0U ? BSP_STATUS_LED_BLUE : 0U;
         case BSP_STATUS_LED_MODE_APP_LOW:
             return now_ms % STATUS_LED_SLOW_PERIOD_MS < STATUS_LED_HEARTBEAT_ON_MS ? BSP_STATUS_LED_RED : 0U;
         case BSP_STATUS_LED_MODE_APP_CRITICAL:
@@ -52,6 +54,7 @@ uint8_t bsp_status_led_sample(enum bsp_status_led_mode mode, uint32_t now_ms) {
         case BSP_STATUS_LED_MODE_ERROR:
             return BSP_STATUS_LED_RED;
         case BSP_STATUS_LED_MODE_OFF:
+        case BSP_STATUS_LED_MODE_APP_IDLE:
         default:
             return 0U;
     }
@@ -102,6 +105,8 @@ bool bsp_status_led_init(void) {
 }
 
 static uint8_t current_channels(uint32_t now_ms) {
+    if (g_blank)
+        return 0U;
     if (g_override && g_mode != BSP_STATUS_LED_MODE_ERROR)
         return g_override_channels;
     return bsp_status_led_sample(g_mode, now_ms);
@@ -123,4 +128,9 @@ void bsp_status_led_poll(uint32_t now_ms) {
 void bsp_status_led_set_override(bool enabled, uint8_t channels) {
     g_override = enabled;
     g_override_channels = (uint8_t)(channels & (BSP_STATUS_LED_RED | BSP_STATUS_LED_BLUE));
+}
+
+void bsp_status_led_blank(bool blank, uint32_t now_ms) {
+    g_blank = blank;
+    bsp_status_led_poll(now_ms);
 }

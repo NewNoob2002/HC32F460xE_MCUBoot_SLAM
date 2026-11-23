@@ -145,6 +145,11 @@ hal::Status PowerNode::applyChargeLimits() {
 }
 BatteryLedMode batteryLedMode(const PowerState& power, const ChargerState& charger) {
     constexpr uint16_t FullyCharged = 0x0020U; // BatteryStatus FC
+    // MP2762A datasheet, REG13h CHG_STAT (bits 3:2).
+    constexpr uint8_t ChargeStateMask = 0x0CU;
+    constexpr unsigned ChargeStateShift = 2U;
+    constexpr unsigned FastCharge = 2U;
+    constexpr unsigned ChargeDone = 3U;
     constexpr int16_t ChargingThresholdMa = 20;
     constexpr uint16_t LowPercent = 20U;
     constexpr uint16_t CriticalPercent = 10U;
@@ -158,17 +163,22 @@ BatteryLedMode batteryLedMode(const PowerState& power, const ChargerState& charg
     const bool charging = present && pack.current_ma > ChargingThresholdMa;
     const bool full = present && (pack.status_flags & FullyCharged) != 0U;
     const uint16_t soc = present ? pack.relative_soc_percent : 100U;
-    // Before the first refresh keep the plain heartbeat instead of flashing "no pack".
+    // Wait for the first pack refresh before selecting a battery pattern.
     if (!present)
-        return pending ? BatteryLedMode::Updater : BatteryLedMode::NoPack;
-    // With input power the pack is either charging or full, even while the charger is in pre-charge or termination.
-    if (charging || (charger.valid && charger.power_good))
-        return full ? BatteryLedMode::Full : BatteryLedMode::Charging;
+        return pending ? BatteryLedMode::Idle : BatteryLedMode::NoPack;
+    if (charging || (charger.valid && charger.power_good)) {
+        const bool charger_read_ok = power.charger_status_result == hal::Ok;
+        const unsigned charge_state = (power.charger_telemetry.status_flags & ChargeStateMask) >> ChargeStateShift;
+        if (full || (charger_read_ok && charge_state == ChargeDone))
+            return BatteryLedMode::Full;
+        return charger_read_ok && charge_state == FastCharge ? BatteryLedMode::FastCharging
+                                                             : BatteryLedMode::SlowCharging;
+    }
     if (soc < CriticalPercent)
         return BatteryLedMode::Critical;
     if (soc <= LowPercent)
         return BatteryLedMode::Low;
-    return BatteryLedMode::Updater;
+    return BatteryLedMode::Idle;
 }
 int PowerNode::onEvent(EventParam* event) {
     if (event && event->event == EVENT_TIMER) {
