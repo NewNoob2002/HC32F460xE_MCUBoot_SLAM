@@ -154,6 +154,9 @@ BatteryLedMode batteryLedMode(const PowerState& power, const ChargerState& charg
     constexpr int16_t ChargingThresholdMa = 20;
     constexpr uint16_t LowPercent = 20U;
     constexpr uint16_t CriticalPercent = 10U;
+    constexpr uint16_t Level2Percent = 40U;
+    constexpr uint16_t Level3Percent = 60U;
+    constexpr uint16_t Level4Percent = 80U;
     if (power.bus_init_result != hal::Ok)
         return BatteryLedMode::NoPack;
     // The LEDs describe the J2 pack only; the output-only pack at 0x0C is not shown.
@@ -179,7 +182,13 @@ BatteryLedMode batteryLedMode(const PowerState& power, const ChargerState& charg
         return BatteryLedMode::Critical;
     if (soc <= LowPercent)
         return BatteryLedMode::Low;
-    return BatteryLedMode::Idle;
+    if (soc >= Level4Percent)
+        return BatteryLedMode::Level4;
+    if (soc >= Level3Percent)
+        return BatteryLedMode::Level3;
+    if (soc >= Level2Percent)
+        return BatteryLedMode::Level2;
+    return BatteryLedMode::Level1;
 }
 int PowerNode::onEvent(EventParam* event) {
     if (event && event->event == EVENT_TIMER) {

@@ -19,7 +19,7 @@ enum bsp_status_led_mode {
     BSP_STATUS_LED_MODE_RECOVERY,
     BSP_STATUS_LED_MODE_UPDATE,
     BSP_STATUS_LED_MODE_APP_PRIMARY,
-    /** App on battery above the low threshold, or battery state not known yet. */
+    /** Battery state not known yet (before the first pack read). */
     BSP_STATUS_LED_MODE_APP_IDLE,
     BSP_STATUS_LED_MODE_APP_CHARGING_FAST,
     BSP_STATUS_LED_MODE_APP_CHARGING_SLOW,
@@ -27,6 +27,10 @@ enum bsp_status_led_mode {
     BSP_STATUS_LED_MODE_APP_LOW,
     BSP_STATUS_LED_MODE_APP_CRITICAL,
     BSP_STATUS_LED_MODE_APP_NO_PACK,
+    BSP_STATUS_LED_MODE_APP_LEVEL_1,
+    BSP_STATUS_LED_MODE_APP_LEVEL_2,
+    BSP_STATUS_LED_MODE_APP_LEVEL_3,
+    BSP_STATUS_LED_MODE_APP_LEVEL_4,
     BSP_STATUS_LED_MODE_APP_WAKE,
     /** Must stay last: set_mode() clamps unknown values to it. */
     BSP_STATUS_LED_MODE_ERROR,
@@ -35,6 +39,10 @@ enum bsp_status_led_mode {
 bool bsp_status_led_init(void);
 void bsp_status_led_set_mode(enum bsp_status_led_mode mode);
 void bsp_status_led_poll(uint32_t now_ms);
+/** Restart the current mode's pattern phase at now_ms. */
+void bsp_status_led_restart(uint32_t now_ms);
+/** Return the currently applied LED channel bitmask. */
+uint8_t bsp_status_led_channels(void);
 /** Holds the LEDs at `channels` (for power measurement) until cleared; ERROR mode still shows so panics stay visible. */
 void bsp_status_led_set_override(bool enabled, uint8_t channels);
 /** Blank both LEDs temporarily and restore the current mode or override at now_ms when released. */

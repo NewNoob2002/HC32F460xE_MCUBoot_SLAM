@@ -7,10 +7,11 @@
 namespace dp {
 struct SleepConfig {
     uint32_t idle_ms = 30000U;
-    uint32_t sleep_interval_ms = 30000U;
+    uint32_t sleep_interval_ms = 40000U;
     uint32_t battery_check_wakes = 10U;
     uint32_t awake_window_ms = 3000U;
     uint32_t retry_backoff_ms = 1000U;
+    uint32_t led_window_ms = 1700U;
 };
 
 struct SleepInputs {
@@ -21,6 +22,7 @@ struct SleepInputs {
     bool usb_activity = false;
     bool watchdog_pulse_active = false;
     bool debug_active = false;
+    bool led_visible = false;
 };
 
 struct SleepDiagnostics {
@@ -35,6 +37,7 @@ struct SleepDiagnostics {
     uint32_t sram_check_at_boot = 0U;
     uint32_t sram_check_errors = 0U;
     uint32_t last_fail_cause = 0U;
+    bool xtal32_active = false;
 };
 
 /**
@@ -53,7 +56,7 @@ class SleepPolicy final {
 
     /** True after a timer wake outside the scheduled battery-check window. */
     bool fastResleepPending() const {
-        return fast_resleep_;
+        return timer_wake_pending_ && consecutive_timer_wakes_ != 0U;
     }
 
     const SleepDiagnostics& diagnostics() const {
@@ -72,7 +75,7 @@ class SleepPolicy final {
     uint32_t awake_since_ms_ = 0U;
     uint32_t required_awake_ms_ = 0U;
     uint32_t consecutive_timer_wakes_ = 0U;
-    bool fast_resleep_ = false;
+    bool timer_wake_pending_ = false;
 };
 } // namespace dp
 

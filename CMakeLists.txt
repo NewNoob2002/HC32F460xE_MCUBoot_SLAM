@@ -4,6 +4,8 @@ project(HC32F460xE_MCUBoot LANGUAGES C CXX ASM)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(BOOT_BUILD_HOST_TESTS "Build host-only validation tests" OFF)
+set(APP_DISCHARGE_PERIODIC_S "21600" CACHE STRING "Seconds between periodic discharge records")
+set(APP_DISCHARGE_CHECKPOINT_S "1800" CACHE STRING "Seconds between discharge elapsed checkpoints")
 
 include(cmake/MemoryMap.cmake)
 include(cmake/ProductIdentity.cmake)

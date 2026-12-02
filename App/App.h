@@ -38,7 +38,7 @@ class App final {
     dp::ChargerNode charger_{signals_};
     dp::SystemNode system_{watchdog_};
     dp::UpdateNode update_{};
-    app::Diagnostics diagnostics_{g_app_diagnostics};
+    app::Diagnostics diagnostics_{g_app_diagnostics, readStackUsage};
 #if APP_SLEEP_ENABLE
     dp::SleepPolicy sleep_policy_{dp::SleepConfig{
         APP_SLEEP_IDLE_MS,
@@ -46,9 +46,11 @@ class App final {
         APP_SLEEP_BATTERY_CHECK_WAKES,
         APP_SLEEP_AWAKE_WINDOW_MS,
         1000U,
+        APP_SLEEP_LED_WINDOW_MS,
     }};
     bool sleep_ready_{false};
 #endif
+    static app::StackUsage readStackUsage();
     [[noreturn]] void runApplication();
 #else
     [[noreturn]] void runPhase2Hil();

@@ -32,6 +32,7 @@ __OTP_LOCK_B1_OFFSET = __OTP_LOCK_B1_START - __OTP_LOCK_BASE;
 
 FLASH_ORIGIN = DEFINED(FLASH_ORIGIN) ? FLASH_ORIGIN : 0x00010200;
 FLASH_LENGTH = DEFINED(FLASH_LENGTH) ? FLASH_LENGTH : 0x0002FA00;
+APP_STACK_SIZE = 0x2000;
 /* Use contiguous memory regions for simple. */
 MEMORY
 {
@@ -123,6 +124,20 @@ SECTIONS
 
     __etext = ALIGN(4);
 
+    /* HIL 2026-11-23: FlashDB Flash reads plus printf overflowed the vendor 2 KiB stack by >=212 B and overwrote
+     * SystemCoreClock at the end of .bss, so every I2C2 re-init failed. Reserve 8 KiB at the bottom of RAM so a
+     * further overflow hits unmapped memory below 0x1FFF8000 and faults instead of corrupting data. */
+    .stack (NOLOAD) :
+    {
+        . = ALIGN(8);
+        __StackLimit = .;
+        *(.stack*)
+        . = MAX(., __StackLimit + APP_STACK_SIZE);
+        . = ALIGN(8);
+        __StackTop = .;
+    } >RAM
+    ASSERT(__StackLimit == ORIGIN(RAM), "App stack must start at the bottom of RAM")
+
     .rtt_cb (NOLOAD) :
     {
         . = ALIGN(8);
@@ -203,11 +218,6 @@ SECTIONS
         *(.heap*)
         . = ALIGN(8);
         __HeapLimit = .;
-
-        __StackLimit = .;
-        *(.stack*)
-        . = ALIGN(8);
-        __StackTop = .;
     } >RAM
 
     /DISCARD/ :
@@ -229,5 +239,5 @@ SECTIONS
     PROVIDE(_Min_Stack_Size = __StackTop - __StackLimit);
 
     __RamEnd = ORIGIN(RAM) + LENGTH(RAM);
-    ASSERT(__StackTop <= __RamEnd, "region RAM overflowed with stack")
+    ASSERT(__StackTop - __StackLimit >= APP_STACK_SIZE, "App stack is smaller than APP_STACK_SIZE")
 }

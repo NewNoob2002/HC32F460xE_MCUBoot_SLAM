@@ -3,6 +3,11 @@
 #include "DischargeLog.h"
 #include "fw_update/protocol.h"
 
+#if defined(BSP_DEBUG)
+#include <cinttypes>
+#include "core_debug.h"
+#endif
+
 namespace {
 constexpr char Magic[] = "DLG1";
 constexpr std::size_t VersionAt = 4U;
@@ -11,13 +16,15 @@ constexpr std::size_t StateAt = 6U;
 constexpr std::size_t BootAt = 7U;
 constexpr std::size_t DroppedAt = 8U;
 constexpr std::size_t LastSocAt = 12U;
-constexpr std::size_t RecordsAt = 16U;
+constexpr std::size_t CheckpointAt = 16U;
+constexpr std::size_t RecordsAt = 20U;
 constexpr std::size_t CrcAt = dp::DischargeLog::BlobSize - 4U;
 constexpr uint8_t StateEnded = 1U;
 constexpr uint8_t StateLow = 2U;
 constexpr uint8_t LowSoc = 5U;
 constexpr uint16_t CapacityInEnergyUnits = 0x8000U;
 constexpr uint64_t MaxElapsedMs = uint64_t{UINT32_MAX} * 1000U;
+constexpr uint32_t CheckpointRetryMs = 1000U;
 
 /** Reads an unaligned little-endian word from the blob. */
 uint32_t read32(const uint8_t* p) {
@@ -35,6 +42,7 @@ void DischargeLog::init(uint32_t now_ms) {
     blob_ = {};
     elapsed_ms_ = 0U;
     last_ms_ = now_ms;
+    last_checkpoint_attempt_ms_ = now_ms - CheckpointRetryMs;
     reset_pending_ = false;
     external_refresh_seen_ = false;
     end_pending_ = false;
@@ -48,8 +56,8 @@ void DischargeLog::init(uint32_t now_ms) {
     }
     reset_pending_ = count() != 0U && !ended();
     if (reset_pending_) {
-        // A reset loses time since the last retained record, plus any time while the MCU was off.
-        elapsed_ms_ = uint64_t{read32(record(static_cast<uint8_t>(count() - 1U)))} * 1000U;
+        const auto last_s = read32(record(static_cast<uint8_t>(count() - 1U)));
+        elapsed_ms_ = uint64_t{std::max(checkpointS(), last_s)} * 1000U;
     }
 }
 
@@ -59,6 +67,9 @@ uint8_t DischargeLog::count() const {
 uint32_t DischargeLog::dropped() const {
     return read32(blob_.data() + DroppedAt);
 }
+uint32_t DischargeLog::checkpointS() const {
+    return read32(blob_.data() + CheckpointAt);
+}
 bool DischargeLog::ended() const {
     return (blob_[StateAt] & StateEnded) != 0U;
 }
@@ -66,9 +77,10 @@ const uint8_t* DischargeLog::record(uint8_t index) const {
     return blob_.data() + RecordsAt + index * RecordSize;
 }
 
-bool DischargeLog::save(Blob& next) {
+bool DischargeLog::save(Blob& next, uint32_t elapsed_s) {
     std::memcpy(next.data(), Magic, sizeof(Magic) - 1U);
     next[VersionAt] = Version;
+    writeLittleEndian(next.data() + CheckpointAt, elapsed_s, 4U);
     writeLittleEndian(next.data() + CrcAt, fw_protocol_crc32(next.data(), CrcAt), 4U);
     if (!store_.save(next.data(), next.size()))
         return false;
@@ -78,7 +90,7 @@ bool DischargeLog::save(Blob& next) {
 
 bool DischargeLog::clear() {
     Blob empty{};
-    if (!save(empty))
+    if (!save(empty, 0U))
         return false;
     reset_pending_ = false;
     external_refresh_seen_ = false;
@@ -98,8 +110,10 @@ bool DischargeLog::append(const hal::BatteryTelemetry* pack, uint8_t flags) {
         if (next[LastSocAt] <= LowSoc)
             next[StateAt] |= StateLow;
     }
-    if (count() < Capacity) {
-        auto* output = next.data() + RecordsAt + count() * RecordSize;
+    const uint8_t index = count();
+    const auto elapsed_s = static_cast<uint32_t>(elapsed_ms_ / 1000U);
+    if (index < Capacity) {
+        auto* output = next.data() + RecordsAt + index * RecordSize;
         if (pack != nullptr) {
             output[4] = next[LastSocAt];
             // CAPM reports energy in 10 mWh units, so this read has no remaining mAh value.
@@ -111,7 +125,7 @@ bool DischargeLog::append(const hal::BatteryTelemetry* pack, uint8_t flags) {
             // PG can terminate the session even if the refresh failed or the pack was removed.
             std::memcpy(output + 4U, record(static_cast<uint8_t>(count() - 1U)) + 4U, 5U);
         }
-        writeLittleEndian(output, static_cast<uint32_t>(elapsed_ms_ / 1000U), 4U);
+        writeLittleEndian(output, elapsed_s, 4U);
         output[9] = next[BootAt];
         output[10] = flags;
         ++next[CountAt];
@@ -119,7 +133,17 @@ bool DischargeLog::append(const hal::BatteryTelemetry* pack, uint8_t flags) {
         // Advancing the SOC baseline counts each omitted step once at capacity.
         writeLittleEndian(next.data() + DroppedAt, dropped() + 1U, 4U);
     }
-    if (!save(next))
+    const bool saved = save(next, elapsed_s);
+#if defined(BSP_DEBUG)
+    if (index < Capacity) {
+        const auto* output = next.data() + RecordsAt + index * RecordSize;
+        const unsigned mv = unsigned{output[7]} | (unsigned{output[8]} << 8U);
+        elog_raw("dlog rec n=%u flags=0x%02x t=%" PRIu32 " soc=%u mv=%u ok=%u" ELOG_NEWLINE_SIGN,
+                 static_cast<unsigned>(next[CountAt]), static_cast<unsigned>(flags), elapsed_s,
+                 static_cast<unsigned>(output[4]), mv, saved ? 1U : 0U);
+    }
+#endif
+    if (!saved)
         return false;
     reset_pending_ = false;
     end_pending_ = false;
@@ -139,29 +163,38 @@ bool DischargeLog::poll(uint32_t now_ms, Supply supply, bool refreshed, const ha
             external_refresh_seen_ = external;
         }
     }
-    if (!refreshed)
-        return true;
     if (pack != nullptr && pack->relative_soc_percent > 100U)
         pack = nullptr;
-    if (end_pending_) {
+    if (refreshed && end_pending_) {
         const uint8_t flags = reset_pending_ && pack != nullptr ? Ended | AfterReset : Ended;
         return append(pack, flags);
     }
-    if (supply != Supply::Battery || pack == nullptr)
+    const auto elapsed_s = static_cast<uint32_t>(elapsed_ms_ / 1000U);
+    if (refreshed && supply == Supply::Battery && pack != nullptr) {
+        if (count() == 0U)
+            return append(pack, Started);
+        if (reset_pending_)
+            return append(pack, AfterReset);
+        const auto soc = pack->relative_soc_percent;
+        const bool step = soc + 10U <= blob_[LastSocAt];
+        const bool first_low = soc <= LowSoc && (blob_[StateAt] & StateLow) == 0U;
+        if (step || first_low)
+            return append(pack, 0U);
+        // At capacity the last record cannot advance, so stop periodic record attempts.
+        const uint64_t last_s = read32(record(static_cast<uint8_t>(count() - 1U)));
+        if (count() < Capacity && elapsed_s >= last_s + PeriodicRecordS)
+            return append(pack, Periodic);
+    }
+    if (count() == 0U || uint64_t{elapsed_s} < uint64_t{checkpointS()} + CheckpointS
+        || now_ms - last_checkpoint_attempt_ms_ < CheckpointRetryMs)
         return true;
-    if (count() == 0U)
-        return append(pack, Started);
-    if (reset_pending_)
-        return append(pack, AfterReset);
-    const auto soc = pack->relative_soc_percent;
-    const bool step = soc + 10U <= blob_[LastSocAt];
-    const bool first_low = soc <= LowSoc && (blob_[StateAt] & StateLow) == 0U;
-    if (step || first_low)
-        return append(pack, 0U);
-    // At capacity the last record cannot advance, so stop periodic writes.
-    if (count() == Capacity)
-        return true;
-    const uint64_t last_s = read32(record(static_cast<uint8_t>(count() - 1U)));
-    return elapsed_ms_ / 1000U < last_s + PeriodicRecordS || append(pack, Periodic);
+    // A storage failure leaves the checkpoint due, but must not retry on every main-loop iteration.
+    last_checkpoint_attempt_ms_ = now_ms;
+    Blob next = blob_;
+    const bool saved = save(next, elapsed_s);
+#if defined(BSP_DEBUG)
+    elog_raw("dlog ckpt t=%" PRIu32 " ok=%u" ELOG_NEWLINE_SIGN, elapsed_s, saved ? 1U : 0U);
+#endif
+    return saved;
 }
 } // namespace dp

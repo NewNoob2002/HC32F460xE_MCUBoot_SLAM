@@ -413,9 +413,9 @@ fn config_list_rejects_changed_total_and_duplicate_keys() {
 #[test]
 fn discharge_log_reads_full_capacity_and_clear_does_not_retry() {
     let record = [0x78, 0x56, 0x34, 0x12, 85, 0x34, 0x12, 0x78, 0x1e, 3, 8];
-    let mut full = vec![2, 48, 22, 1, 0x34, 0x12, 0, 0];
+    let mut full = vec![3, 48, 22, 1, 0x34, 0x12, 0, 0, 0xef, 0xcd, 0xab, 0x90];
     full.extend(record.repeat(22));
-    let mut last = vec![2, 48, 4, 1, 0x34, 0x12, 0, 0];
+    let mut last = vec![3, 48, 4, 1, 0x34, 0x12, 0, 0, 0xef, 0xcd, 0xab, 0x90];
     last.extend(record.repeat(4));
     let mut script = Script::frames([
         response(Command::DischargeLogGet, 1, &full),
@@ -429,6 +429,7 @@ fn discharge_log_reads_full_capacity_and_clear_does_not_retry() {
     assert_eq!(log.records.len(), 48);
     assert!(log.ended);
     assert_eq!(log.dropped, 0x1234);
+    assert_eq!(log.checkpoint_s, 0x90abcdef);
     assert_eq!(
         log.records[47],
         DischargeRecord {
@@ -454,16 +455,16 @@ fn discharge_log_reads_full_capacity_and_clear_does_not_retry() {
 
 #[test]
 fn discharge_log_rejects_bad_data_and_request_lengths() {
-    let empty = [2, 0, 0, 0, 0, 0, 0, 0];
+    let empty = [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let script = Script::frames([response(Command::DischargeLogGet, 1, &empty)]);
     let log = DebugClient::new(script, Duration::from_secs(1))
         .discharge_log()
         .unwrap();
-    assert!(log.records.is_empty() && !log.ended && log.dropped == 0);
+    assert!(log.records.is_empty() && !log.ended && log.dropped == 0 && log.checkpoint_s == 0);
 
-    let mut valid = vec![2, 1, 1, 0, 0, 0, 0, 0];
+    let mut valid = vec![3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     valid.extend([0; 11]);
-    for (offset, value) in [(0, 1), (1, 49), (2, 0), (3, 2), (12, 101), (18, 16)] {
+    for (offset, value) in [(0, 2), (1, 49), (2, 0), (3, 2), (16, 101), (22, 16)] {
         let mut bad = valid.clone();
         bad[offset] = value;
         let script = Script::frames([response(Command::DischargeLogGet, 1, &bad)]);
@@ -473,7 +474,7 @@ fn discharge_log_rejects_bad_data_and_request_lengths() {
                 .is_err()
         );
     }
-    let script = Script::frames([response(Command::DischargeLogGet, 1, &valid[..18])]);
+    let script = Script::frames([response(Command::DischargeLogGet, 1, &valid[..22])]);
     assert!(
         DebugClient::new(script, Duration::from_secs(1))
             .discharge_log()
@@ -481,16 +482,18 @@ fn discharge_log_rejects_bad_data_and_request_lengths() {
     );
     let mut first = valid.clone();
     first[1] = 2;
-    let mut last = first.clone();
-    last[3] = 1;
-    let script = Script::frames([
-        response(Command::DischargeLogGet, 1, &first),
-        response(Command::DischargeLogGet, 2, &last),
-    ]);
-    assert!(matches!(
-        DebugClient::new(script, Duration::from_secs(1)).discharge_log(),
-        Err(Error::Invalid("discharge log changed during paging"))
-    ));
+    for offset in [3, 8] {
+        let mut last = first.clone();
+        last[offset] = 1;
+        let script = Script::frames([
+            response(Command::DischargeLogGet, 1, &first),
+            response(Command::DischargeLogGet, 2, &last),
+        ]);
+        assert!(matches!(
+            DebugClient::new(script, Duration::from_secs(1)).discharge_log(),
+            Err(Error::Invalid("discharge log changed during paging"))
+        ));
+    }
     for (command, payload) in [
         (Command::DischargeLogGet, vec![]),
         (Command::DischargeLogClear, vec![0]),

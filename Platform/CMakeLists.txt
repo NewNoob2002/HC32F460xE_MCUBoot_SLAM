@@ -12,6 +12,7 @@ add_library(hc32_platform STATIC
     HC32F460/Src/bsp_log_uart.c
     HC32F460/Src/bsp_panic.c
     HC32F460/Src/bsp_reset.c
+    HC32F460/Src/bsp_stack.c
     HC32F460/Src/bsp_status_led.c
     HC32F460/Src/bsp_timebase.c
     HC32F460/Src/bsp_trng.c

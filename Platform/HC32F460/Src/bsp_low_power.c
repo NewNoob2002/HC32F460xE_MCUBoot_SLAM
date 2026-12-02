@@ -7,6 +7,7 @@
 #include "bsp_status_led.h"
 #include "bsp_timebase.h"
 #include "hc32_ll.h"
+#include "system_hc32f460.h"
 
 #define BUTTON_PORT       GPIO_PORT_A
 #define BUTTON_PIN        GPIO_PIN_08
@@ -17,19 +18,37 @@
 #define TMR0_IRQ          INT007_IRQn
 
 /* Timer0_1 A keeps counting in Stop (RM Table 5-5, §22.3.1.2 and §22.5.3). */
-#define TMR0_LRC_DIV16    (TMR0_BCONR_SYNSA | (4UL << TMR0_BCONR_CKDIVA_POS))
-/* Cover the three asynchronous clocks for writes (RM §22.6) even at minimum LRC / 16. */
-#define TMR0_SYNC_US      1800U
+#define TMR0_LRC_DIV64    (TMR0_BCONR_SYNSA | (6UL << TMR0_BCONR_CKDIVA_POS))
+#define TMR0_XTAL32_DIV64 (TMR0_LRC_DIV64 | TMR0_BCONR_ASYNCLKA)
+/* Round up three asynchronous count clocks at the selected source's minimum frequency (RM §22.6). */
+#define TMR0_SYNC_US(hz)  ((3UL * STOP_TMR0_DIV * 1000000UL + (hz) - 1UL) / (hz))
+
+/* Datasheet Rev1.5 Table 3-32 gives a typical 2 s startup. Poll so the App can feed the watchdog. */
+#define XTAL32_SETTLE_MS  2000U
+#define XTAL32_TIMEOUT_MS 2500U
 
 #define SRAM_NMI_FLAGS    (NMI_SRC_SRAM_PARITY | NMI_SRC_SRAM_ECC)
 #define SRAM_PARITY_FLAGS (SRAM_FLAG_SRAM12_PYERR | SRAM_FLAG_SRAMH_PYERR | SRAM_FLAG_SRAMR_PYERR)
 #define SRAM_ECC_FLAGS    (SRAM_FLAG_SRAM3_1ERR | SRAM_FLAG_SRAM3_2ERR)
 
 _Static_assert(STOP_WKTM_MAX_COUNT == PWC_WKTCR_WKTMCMP, "WKTM compare width");
-_Static_assert(BSP_LOW_POWER_MAX_SLEEP_MS* LRC_MIN_HZ / (1000UL * STOP_TMR0_DIV) <= UINT16_MAX, "Timer0 compare width");
-_Static_assert(BSP_LOW_POWER_MAX_SLEEP_MS < BOOT_EXTERNAL_WATCHDOG_DEADLINE_MS, "Stop interval watchdog margin");
+_Static_assert(XTAL32_MAX_SLEEP_MS >= BSP_LOW_POWER_MAX_SLEEP_MS, "LRC bound must work with either Stop clock");
+_Static_assert(XTAL32_MAX_SLEEP_MS* STOP_TIMER_NOMINAL_HZ / (1000UL * STOP_TMR0_DIV) <= UINT16_MAX,
+               "Timer0 compare width");
+/* Account for the slowest LRC, the watchdog feed interval and 1000 ms of awake margin. */
+_Static_assert(BSP_LOW_POWER_MAX_SLEEP_MS* STOP_TIMER_NOMINAL_HZ
+                       + (BOOT_EXTERNAL_WATCHDOG_INTERVAL_MS + 1000UL) * LRC_MIN_HZ
+                   < BOOT_EXTERNAL_WATCHDOG_DEADLINE_MS * LRC_MIN_HZ,
+               "LRC Stop interval watchdog margin");
+_Static_assert(XTAL32_MAX_SLEEP_MS* STOP_TIMER_NOMINAL_HZ
+                       + (BOOT_EXTERNAL_WATCHDOG_INTERVAL_MS + 1000UL) * XTAL32_MIN_HZ
+                   < BOOT_EXTERNAL_WATCHDOG_DEADLINE_MS * XTAL32_MIN_HZ,
+               "XTAL32 Stop interval watchdog margin");
 
 static bool g_ready;
+static bool g_xtal32_pending;
+static bool g_xtal32_active;
+static uint32_t g_xtal32_started_ms;
 static volatile uint32_t g_wake_reasons;
 static uint32_t g_last_sleep_ms;
 static uint32_t g_sram_check_errors;
@@ -104,6 +123,49 @@ static const stc_irq_signin_config_t g_wake_irqs[] = {
     {.enIRQn = TMR0_IRQ, .enIntSrc = INT_SRC_TMR0_1_CMP_A, .pfnCallback = timer0_irq},
 };
 
+/** Starts XTAL32 and prepares FCM to count 8 MHz XTAL ticks over 128 XTAL32 periods (RM §4.10.1). */
+static bool start_xtal32_probe(void) {
+    const stc_clock_xtal32_init_t crystal = {
+        .u8State = CLK_XTAL32_ON,
+        .u8Drv = CLK_XTAL32_DRV_MID,
+        .u8Filter = CLK_XTAL32_FILTER_ALL_MD,
+    };
+    GPIO_AnalogCmd(BSP_XTAL32_PORT, BSP_XTAL32_PINS, ENABLE);
+    /* RM §4.5.3 and §4.11.6–8. V1.1 uses 5 pF loads, with the 3 us filter active in Stop. */
+    PWC_XTAL32_PowerCmd(ENABLE);
+    if (CLK_Xtal32Cmd(DISABLE) != LL_OK || CLK_Xtal32Init(&crystal) != LL_OK)
+        return false;
+    g_xtal32_started_ms = bsp_millis();
+
+    const stc_fcm_init_t fcm = {
+        .u16LowerLimit = 0U,
+        .u16UpperLimit = UINT16_MAX,
+        .u32TargetClock = FCM_TARGET_CLK_XTAL,
+        .u32TargetClockDiv = FCM_TARGET_CLK_DIV1,
+        .u32ExtRefClockEnable = FCM_EXT_REF_OFF,
+        .u32RefClockEdge = FCM_REF_CLK_RISING,
+        .u32DigitalFilter = FCM_DIG_FILTER_OFF,
+        .u32RefClock = FCM_REF_CLK_XTAL32,
+        .u32RefClockDiv = FCM_REF_CLK_DIV128,
+        .u32ExceptionType = FCM_EXP_TYPE_INT,
+    };
+    FCG_Fcg0PeriphClockCmd(FCG0_PERIPH_FCM, ENABLE);
+    if (FCM_Init(CM_FCM, &fcm) == LL_OK)
+        return true;
+
+    FCG_Fcg0PeriphClockCmd(FCG0_PERIPH_FCM, DISABLE);
+    (void)CLK_Xtal32Cmd(DISABLE);
+    return false;
+}
+
+/** Selects the source for both wake timers while they are stopped and PWC is unlocked. */
+static void configure_stop_clock(void) {
+    PWC_WKT_Config(g_xtal32_active ? PWC_WKT_CLK_SRC_XTAL32 : PWC_WKT_CLK_SRC_LRC, STOP_WKTM_MAX_COUNT);
+    /* RM §22.6 requires selecting the source before enabling asynchronous count mode. */
+    CM_TMR0_1->BCONR = g_xtal32_active ? TMR0_BCONR_ASYNCLKA : 0U;
+    CM_TMR0_1->BCONR = g_xtal32_active ? TMR0_XTAL32_DIV64 : TMR0_LRC_DIV64;
+}
+
 bool bsp_low_power_init(void) {
     if (g_ready)
         return true;
@@ -140,12 +202,52 @@ bool bsp_low_power_init(void) {
     GPIO_ExtIntCmd(BUTTON_PORT, BUTTON_PIN, ENABLE);
     GPIO_ExtIntCmd(BSP_CHARGER_SIGNAL_PORT, BSP_CHARGER_PG_PIN, ENABLE);
     PWC_WKT_Cmd(DISABLE);
-    PWC_WKT_Config(PWC_WKT_CLK_SRC_LRC, STOP_WKTM_MAX_COUNT);
     PWC_WKT_ClearStatus();
     FCG_Fcg2PeriphClockCmd(FCG2_PERIPH_TMR0_1, ENABLE);
-    CM_TMR0_1->BCONR = TMR0_LRC_DIV16;
+    g_xtal32_pending = start_xtal32_probe();
+    if (!g_xtal32_pending)
+        configure_stop_clock();
     g_ready = true;
     return true;
+}
+
+bool bsp_low_power_poll_clock(void) {
+    if (!g_xtal32_pending)
+        return g_ready;
+
+    const uint32_t elapsed_ms = bsp_millis() - g_xtal32_started_ms;
+    if (elapsed_ms < XTAL32_SETTLE_MS)
+        return false;
+    if (elapsed_ms < XTAL32_TIMEOUT_MS) {
+        if ((CM_FCM->STR & FCM_STR_START) == 0U) {
+            FCM_Cmd(CM_FCM, ENABLE);
+            return false;
+        }
+        if (FCM_GetStatus(CM_FCM, FCM_FLAG_END) != SET)
+            return false;
+        g_xtal32_active = FCM_GetStatus(CM_FCM, FCM_FLAG_OVF) == RESET
+                          && stop_xtal32_frequency_valid(FCM_GetCountValue(CM_FCM), XTAL_VALUE);
+    }
+
+    (void)FCM_DeInit(CM_FCM);
+    const bool fcg0_locked = (CM_PWC->FCG0PC & PWC_FCG0PC_PRT0) == 0U;
+    PWC_FCG0_REG_Unlock();
+    FCG_Fcg0PeriphClockCmd(FCG0_PERIPH_FCM, DISABLE);
+    if (fcg0_locked)
+        PWC_FCG0_REG_Lock();
+
+    const uint16_t write_protect = (uint16_t)(PWC_WRITE_ENABLE | CM_PWC->FPRC);
+    PWC_REG_Unlock(PWC_UNLOCK_CODE0 | PWC_UNLOCK_CODE1);
+    if (!g_xtal32_active)
+        (void)CLK_Xtal32Cmd(DISABLE);
+    configure_stop_clock();
+    CM_PWC->FPRC = write_protect;
+    g_xtal32_pending = false;
+    return true;
+}
+
+bool bsp_low_power_xtal32_active(void) {
+    return g_xtal32_active;
 }
 
 bool bsp_low_power_button_active(void) {
@@ -194,6 +296,7 @@ static void enter_stop(void) {
     const uint8_t power_control = CM_PWC->PWRC0;
 
     /* RM §5.4.3 and §5.7.19: keep MPLL and its dividers (CKSMRC=0), wait for Flash (FLNWT=0).
+     * Enabled XTAL32 and LRC keep running in Stop (RM Table 5-5).
      * This preserves the 50 MHz Flash wait states and the USB clock mux (§4.11.22).
      * USBFS holds state while UPLL stops (Table 5-5). Keep its setup for the host's bus reset. */
     CM_PWC->STPMCR = (uint16_t)((stop_control & ~(PWC_STPMCR_CKSMRC | PWC_STPMCR_FLNWT)) | PWC_STPMCR_STOP);
@@ -219,7 +322,8 @@ static bool clocks_ready(bool usb_on) {
 uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
     g_last_sleep_ms = 0U;
     g_last_fail_cause = BSP_STOP_FAIL_NONE;
-    if (!g_ready || sleep_ms == 0U || sleep_ms > BSP_LOW_POWER_MAX_SLEEP_MS || bsp_in_isr() || __get_PRIMASK() != 0U
+    const uint32_t max_ms = g_xtal32_active ? XTAL32_MAX_SLEEP_MS : BSP_LOW_POWER_MAX_SLEEP_MS;
+    if (!g_ready || g_xtal32_pending || sleep_ms == 0U || sleep_ms > max_ms || bsp_in_isr() || __get_PRIMASK() != 0U
         || __get_BASEPRI() != 0U)
         return stop_failed(BSP_STOP_FAIL_NOT_READY_OR_INVALID, BSP_WAKE_NONE);
 
@@ -260,10 +364,12 @@ uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
     const bool use_wktm = wktm_ticks <= STOP_WKTM_MAX_COUNT;
     const uint32_t timer0_ticks = stop_timer_ticks(sleep_ms, STOP_TMR0_DIV);
     const uint32_t full_ms = use_wktm ? stop_timer_ms(wktm_ticks, 1U) : stop_timer_ms(timer0_ticks, STOP_TMR0_DIV);
+    const uint32_t timer0_clock = g_xtal32_active ? TMR0_XTAL32_DIV64 : TMR0_LRC_DIV64;
+    const uint32_t timer0_sync_us = g_xtal32_active ? TMR0_SYNC_US(XTAL32_MIN_HZ) : TMR0_SYNC_US(LRC_MIN_HZ);
     CM_TMR0_1->CNTAR = 0U;
     CM_TMR0_1->CMPAR = use_wktm ? UINT16_MAX : timer0_ticks;
     CM_TMR0_1->STFLR = TMR0_STFLR_CMFB;
-    bsp_delay_us(TMR0_SYNC_US);
+    bsp_delay_us(timer0_sync_us);
 
     __disable_irq();
     g_wake_reasons = BSP_WAKE_NONE;
@@ -301,14 +407,14 @@ uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
         PWC_WKT_SetCompareValue((uint16_t)wktm_ticks);
         PWC_WKT_ClearStatus();
     }
-    CM_TMR0_1->BCONR = TMR0_LRC_DIV16 | TMR0_BCONR_CSTA | (use_wktm ? 0U : TMR0_BCONR_INTENA);
+    CM_TMR0_1->BCONR = timer0_clock | TMR0_BCONR_CSTA | (use_wktm ? 0U : TMR0_BCONR_INTENA);
     if (use_wktm)
         PWC_WKT_Cmd(ENABLE);
     enter_stop();
 
     /* Use the pending bit for Timer0 while its asynchronous counter is still running. */
     const bool timed_out = use_wktm ? PWC_WKT_GetStatus() == SET : NVIC_GetPendingIRQ(TMR0_IRQ) != 0U;
-    CM_TMR0_1->BCONR = TMR0_LRC_DIV16;
+    CM_TMR0_1->BCONR = timer0_clock;
     PWC_WKT_Cmd(DISABLE);
     collect_gpio_wake();
     if (timed_out) {
@@ -335,11 +441,13 @@ uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
     SysTick->CTRL = systick_ctrl;
     __enable_irq();
 
-    /* Let USB and SysTick run while the asynchronous stop write settles before reading CNTAR (RM §22.3.1). */
-    bsp_delay_us(TMR0_SYNC_US);
+    /* Let USB and SysTick run while the asynchronous stop write settles before reading CNTAR (RM §22.6). */
+    bsp_delay_us(timer0_sync_us);
     const uint32_t elapsed_ms = stop_timer_ms(CM_TMR0_1->CNTAR, STOP_TMR0_DIV);
     g_last_sleep_ms = timed_out || elapsed_ms > full_ms ? full_ms : elapsed_ms;
     bsp_timebase_advance_ms(g_last_sleep_ms);
-    bsp_status_led_blank(false, bsp_millis());
+    const uint32_t wake_ms = bsp_millis();
+    bsp_status_led_restart(wake_ms);
+    bsp_status_led_blank(false, wake_ms);
     return reason;
 }

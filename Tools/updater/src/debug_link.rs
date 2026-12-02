@@ -830,6 +830,7 @@ pub struct DischargeRecord {
 pub struct DischargeLog {
     pub ended: bool,
     pub dropped: u32,
+    pub checkpoint_s: u32,
     pub records: Vec<DischargeRecord>,
 }
 
@@ -838,15 +839,16 @@ struct DischargePageHeader {
     total: u8,
     ended: bool,
     dropped: u32,
+    checkpoint_s: u32,
 }
 
 fn decode_discharge_page(
     bytes: &[u8],
     start: u8,
 ) -> Result<(DischargePageHeader, Vec<DischargeRecord>), Error> {
-    const HEADER_SIZE: usize = 8;
+    const HEADER_SIZE: usize = 12;
     const RECORD_SIZE: usize = 11;
-    if bytes.len() < HEADER_SIZE || bytes[0] != 2 || bytes[3] > 1 {
+    if bytes.len() < HEADER_SIZE || bytes[0] != 3 || bytes[3] > 1 {
         return Err(Error::Invalid("invalid discharge log header"));
     }
     let total = bytes[1];
@@ -877,6 +879,7 @@ fn decode_discharge_page(
             total,
             ended: bytes[3] == 1,
             dropped: u32_at(bytes, 4),
+            checkpoint_s: u32_at(bytes, 8),
         },
         records,
     ))
@@ -1147,6 +1150,7 @@ impl<T: Transport> DebugClient<T> {
                 return Ok(DischargeLog {
                     ended: page.ended,
                     dropped: page.dropped,
+                    checkpoint_s: page.checkpoint_s,
                     records,
                 });
             }

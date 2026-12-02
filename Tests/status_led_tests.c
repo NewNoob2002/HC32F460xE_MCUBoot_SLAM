@@ -37,5 +37,56 @@ int main(void) {
     const uint8_t double_blink[] = {BSP_STATUS_LED_RED, 0U, BSP_STATUS_LED_RED, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
     for (uint32_t i = 0U; i < 10U; ++i)
         assert(bsp_status_led_sample(BSP_STATUS_LED_MODE_APP_NO_PACK, 1000U + i * 100U + 50U) == double_blink[i]);
+
+    const enum bsp_status_led_mode level_modes[4] = {
+        BSP_STATUS_LED_MODE_APP_LEVEL_1,
+        BSP_STATUS_LED_MODE_APP_LEVEL_2,
+        BSP_STATUS_LED_MODE_APP_LEVEL_3,
+        BSP_STATUS_LED_MODE_APP_LEVEL_4,
+    };
+    for (uint32_t level = 0U; level < 4U; ++level) {
+        const enum bsp_status_led_mode mode = level_modes[level];
+        const uint32_t blinks = level + 1U;
+        for (uint32_t b = 0U; b < 4U; ++b) {
+            const uint32_t start = b * 400U;
+            const uint8_t expected = b < blinks ? BSP_STATUS_LED_BLUE : 0U;
+            assert(bsp_status_led_sample(mode, start) == expected);
+            assert(bsp_status_led_sample(mode, start + 149U) == expected);
+            assert(bsp_status_led_sample(mode, start + 150U) == 0U);
+            assert(bsp_status_led_sample(mode, start + 399U) == 0U);
+        }
+        assert(bsp_status_led_sample(mode, 1600U) == 0U);
+        assert(bsp_status_led_sample(mode, 2999U) == 0U);
+        assert(bsp_status_led_sample(mode, 3000U) == BSP_STATUS_LED_BLUE);
+        assert(bsp_status_led_sample(mode, 3150U) == 0U);
+    }
+
+    assert(bsp_status_led_init());
+    /* Mode entry anchors the burst to the first poll timestamp. */
+    bsp_status_led_set_mode(BSP_STATUS_LED_MODE_APP_LEVEL_2);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
+    bsp_status_led_poll(5000U);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
+    bsp_status_led_poll(5149U);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
+    bsp_status_led_poll(5150U);
+    assert(bsp_status_led_channels() == 0U);
+    bsp_status_led_poll(5400U);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
+    bsp_status_led_poll(5550U);
+    assert(bsp_status_led_channels() == 0U);
+
+    /* Stop wake restart re-anchors the current mode without a mode change. */
+    bsp_status_led_blank(true, 40000U);
+    assert(bsp_status_led_channels() == 0U);
+    bsp_status_led_restart(45000U);
+    bsp_status_led_blank(false, 45000U);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
+    bsp_status_led_poll(45149U);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
+    bsp_status_led_poll(45150U);
+    assert(bsp_status_led_channels() == 0U);
+    bsp_status_led_poll(45400U);
+    assert(bsp_status_led_channels() == BSP_STATUS_LED_BLUE);
     return 0;
 }

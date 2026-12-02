@@ -8,6 +8,9 @@ template <class State> class Provider final : public dp::ValueNode<State> {
         return this->state_;
     }
 };
+app::StackUsage fakeStack() {
+    return {8192U, 1234U};
+}
 int main() {
     DataBroker broker;
     Provider<dp::PowerState> power;
@@ -25,7 +28,7 @@ int main() {
     charger.state() = {true, true, false, 1U};
 
     app::DiagnosticsSnapshot snapshot{};
-    app::Diagnostics diagnostics(snapshot);
+    app::Diagnostics diagnostics(snapshot, fakeStack);
     assert(diagnostics.init(broker, 1000U));
     assert(diagnostics.publisherCount() == 4U);
     assert(snapshot.power.battery_default_probe_result == hal::AddressNack);
@@ -47,6 +50,8 @@ int main() {
     power.state().bus_init_result = hal::InitError;
     assert(broker.handleTimers(6000U) == app::DiagnosticsPeriodMs);
     assert(snapshot.report_count == 1U && snapshot.uptime_ms == 5000U);
+    assert(snapshot.stack.size_bytes == 8192U && snapshot.stack.peak_bytes == 1234U);
+    assert(duplicate_snapshot.stack.size_bytes == 0U);
     assert(snapshot.system.loop_count == 99U && snapshot.system.watchdog_pulse_active);
     assert(snapshot.update.usb.errors == 2U && snapshot.power.bus_init_result == hal::InitError);
     const dp::ChargerState change{true, false, true, 2U};

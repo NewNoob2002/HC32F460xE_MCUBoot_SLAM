@@ -6,6 +6,7 @@
 #include "bsp_panic.h"
 #include "bsp_recovery_request.h"
 #include "bsp_reset.h"
+#include "bsp_stack.h"
 #include "bsp_status_led.h"
 #include "bsp_timebase.h"
 #include "bsp_write_protection.h"
@@ -57,6 +58,11 @@ extern "C" {
 app::DiagnosticsSnapshot g_app_diagnostics{};
 }
 
+app::StackUsage App::readStackUsage() {
+    const bsp_stack_usage_t usage = bsp_stack_usage();
+    return {usage.size_bytes, usage.peak_bytes};
+}
+
 [[noreturn]] void App::runApplication() {
     const uint32_t sram_check_at_boot = low_power_.captureSramCheckAtBoot();
     bsp_status_led_set_mode(BSP_STATUS_LED_MODE_APP_IDLE);
@@ -98,6 +104,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
 #if APP_SLEEP_ENABLE
     constexpr uint32_t WakeIndicationMs = 200U;
     uint32_t wake_indication_started_ms = 0U;
+    bool sleep_clock_ready = false;
 #if defined(BSP_DEBUG)
     constexpr uint32_t StopFailureLogPeriodMs = 10000U;
     bool stop_failure_logged = false;
@@ -135,7 +142,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
         const bool refreshed = power_refresh != power_.refreshCount();
         bool sample_pack = refreshed;
 #if APP_SLEEP_ENABLE
-        // Short-wake refreshes still count for PG debounce. Only log battery samples in awake windows.
+        // Short-wake refreshes still count for PG debounce. Log battery samples in scheduled refresh windows.
         sample_pack = sample_pack && (!sleep_policy_.fastResleepPending() || supply == Supply::External);
 #endif
         const auto& log_power = power_.state();
@@ -152,7 +159,12 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
             bsp_system_reset();
         bsp_status_led_poll(bsp_millis());
 #if APP_SLEEP_ENABLE
-        if (sleep_ready_) {
+        if (sleep_ready_ && !sleep_clock_ready && low_power_.pollClock()) {
+            sleep_clock_ready = true;
+            startup_sleep.xtal32_active = low_power_.xtal32Active();
+            diagnostics_.setSleep(startup_sleep);
+        }
+        if (sleep_clock_ready) {
             const auto& charger_state = charger_.state();
             const auto& usb_state = update_.state().usb;
             const dp::SleepInputs inputs{
@@ -165,6 +177,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
                 usb_state.activity != USB_FW_UPDATE_ACTIVITY_IDLE,
                 watchdog_.isPulseActive(),
                 false,
+                led.mode != BSP_STATUS_LED_MODE_APP_IDLE,
             };
             const uint32_t sleep_ms = sleep_policy_.evaluate(inputs);
             if (sleep_ms > 0U && !wake_indication) {
@@ -178,6 +191,7 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
                 stats.sram_check_at_boot = sram_check_at_boot;
                 stats.sram_check_errors = low_power_.sramCheckErrors();
                 stats.last_fail_cause = low_power_.lastFailCause();
+                stats.xtal32_active = low_power_.xtal32Active();
                 diagnostics_.setSleep(stats);
 #if defined(BSP_DEBUG)
                 const bool stop_failed = (wake_bits & hal::WakeFailed) != 0U;
@@ -209,16 +223,16 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
                 dlog_count = discharge_log_.count();
                 dlog_end = discharge_log_.ended() ? "E" : "";
 #endif
-                // Raw output avoids a prefix. Hex counters keep the complete line under 160 bytes.
+                // Raw output avoids a prefix. Hex counters bound the line length as counts grow.
                 // The failure group is total:cause+suppressed, with the cause in decimal.
                 elog_raw("wake t=%" PRIu32 " bits=0x%" PRIx32 " ms=%" PRIu32 " n=%" PRIx32 "/%" PRIx32 "/%" PRIx32
                          "/%" PRIx32 " fail=%" PRIx32 ":%" PRIu32 "+%" PRIx32 " ram=0x%" PRIx32 "/%" PRIx32
-                         " pg=%u soc=%s mv=%u ma=%d dlog=%u%s" ELOG_NEWLINE_SIGN,
+                         " pg=%u soc=%s mv=%u ma=%d dlog=%u%s led=%u clk=%c" ELOG_NEWLINE_SIGN,
                          wake_indication_started_ms / 1000U, wake_bits, stats.last_sleep_ms, stats.sleeps,
                          stats.timer_wakes, stats.button_wakes, stats.pg_wakes, stats.failed, stats.last_fail_cause,
                          suppressed, stats.sram_check_at_boot, stats.sram_check_errors, static_cast<unsigned>(pg), soc,
                          static_cast<unsigned>(battery.voltage_mv), static_cast<int>(battery.current_ma), dlog_count,
-                         dlog_end);
+                         dlog_end, static_cast<unsigned>(led.mode), stats.xtal32_active ? 'x' : 'l');
 #endif
                 continue;
             }
@@ -230,6 +244,8 @@ app::DiagnosticsSnapshot g_app_diagnostics{};
 #endif
 
 [[noreturn]] void App::run() {
+    // Before any interrupt source is enabled: the watermark must cover all later MSP use and the guard all overflows.
+    bsp_stack_init();
     bsp_write_protection_unlock();
     bsp_debug_port_use_swd();
     if (!bsp_clock_init())

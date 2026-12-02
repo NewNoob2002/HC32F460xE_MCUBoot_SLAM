@@ -15,6 +15,10 @@ int main() {
         {dp::BatteryLedMode::Low, BSP_STATUS_LED_MODE_APP_LOW},
         {dp::BatteryLedMode::Critical, BSP_STATUS_LED_MODE_APP_CRITICAL},
         {dp::BatteryLedMode::NoPack, BSP_STATUS_LED_MODE_APP_NO_PACK},
+        {dp::BatteryLedMode::Level1, BSP_STATUS_LED_MODE_APP_LEVEL_1},
+        {dp::BatteryLedMode::Level2, BSP_STATUS_LED_MODE_APP_LEVEL_2},
+        {dp::BatteryLedMode::Level3, BSP_STATUS_LED_MODE_APP_LEVEL_3},
+        {dp::BatteryLedMode::Level4, BSP_STATUS_LED_MODE_APP_LEVEL_4},
     };
     constexpr uint8_t channels[] = {0U, 0U, BSP_STATUS_LED_RED, BSP_STATUS_LED_BLUE,
                                     BSP_STATUS_LED_RED | BSP_STATUS_LED_BLUE};

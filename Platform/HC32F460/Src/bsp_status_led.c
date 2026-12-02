@@ -7,6 +7,9 @@
 #define STATUS_LED_CHARGING_FAST_HALF_PERIOD_MS 500U
 #define STATUS_LED_CHARGING_SLOW_HALF_PERIOD_MS 1000U
 #define STATUS_LED_DOUBLE_GAP_MS                200U
+#define STATUS_LED_LEVEL_PERIOD_MS              3000U
+#define STATUS_LED_LEVEL_STEP_MS                400U
+#define STATUS_LED_LEVEL_ON_MS                  150U
 
 #if !defined(BOOT_HOST_TEST)
 #include "bsp_board_config.h"
@@ -19,6 +22,8 @@ static bool g_ready;
 static bool g_override;
 static uint8_t g_override_channels;
 static bool g_blank;
+static uint32_t g_epoch_ms;
+static bool g_epoch_pending;
 
 uint8_t bsp_status_led_sample(enum bsp_status_led_mode mode, uint32_t now_ms) {
     switch (mode) {
@@ -50,6 +55,16 @@ uint8_t bsp_status_led_sample(enum bsp_status_led_mode mode, uint32_t now_ms) {
                                && phase < STATUS_LED_DOUBLE_GAP_MS + STATUS_LED_HEARTBEAT_ON_MS)
                        ? BSP_STATUS_LED_RED
                        : 0U;
+        }
+        case BSP_STATUS_LED_MODE_APP_LEVEL_1:
+        case BSP_STATUS_LED_MODE_APP_LEVEL_2:
+        case BSP_STATUS_LED_MODE_APP_LEVEL_3:
+        case BSP_STATUS_LED_MODE_APP_LEVEL_4: {
+            const uint32_t blinks = (uint32_t)(mode - BSP_STATUS_LED_MODE_APP_LEVEL_1) + 1U;
+            const uint32_t phase = now_ms % STATUS_LED_LEVEL_PERIOD_MS;
+            if (phase >= blinks * STATUS_LED_LEVEL_STEP_MS)
+                return 0U;
+            return (phase % STATUS_LED_LEVEL_STEP_MS) < STATUS_LED_LEVEL_ON_MS ? BSP_STATUS_LED_BLUE : 0U;
         }
         case BSP_STATUS_LED_MODE_ERROR:
             return BSP_STATUS_LED_RED;
@@ -87,6 +102,8 @@ bool bsp_status_led_init(void) {
     g_ready = false;
     g_mode = BSP_STATUS_LED_MODE_OFF;
     g_channels = 0U;
+    g_epoch_ms = 0U;
+    g_epoch_pending = false;
 #if !defined(BOOT_HOST_TEST)
     stc_gpio_init_t init;
     int32_t result;
@@ -109,7 +126,7 @@ static uint8_t current_channels(uint32_t now_ms) {
         return 0U;
     if (g_override && g_mode != BSP_STATUS_LED_MODE_ERROR)
         return g_override_channels;
-    return bsp_status_led_sample(g_mode, now_ms);
+    return bsp_status_led_sample(g_mode, (uint32_t)(now_ms - g_epoch_ms));
 }
 
 void bsp_status_led_set_mode(enum bsp_status_led_mode mode) {
@@ -118,11 +135,28 @@ void bsp_status_led_set_mode(enum bsp_status_led_mode mode) {
     if (g_mode == mode)
         return;
     g_mode = mode;
+    g_epoch_pending = true;
+    /* Sample at phase 0 immediately; the next poll anchors g_epoch_ms to its now_ms. */
+    g_epoch_ms = 0U;
     apply_channels(current_channels(0U));
 }
 
 void bsp_status_led_poll(uint32_t now_ms) {
+    if (g_epoch_pending) {
+        g_epoch_ms = now_ms;
+        g_epoch_pending = false;
+    }
     apply_channels(current_channels(now_ms));
+}
+
+void bsp_status_led_restart(uint32_t now_ms) {
+    g_epoch_ms = now_ms;
+    g_epoch_pending = false;
+    apply_channels(current_channels(now_ms));
+}
+
+uint8_t bsp_status_led_channels(void) {
+    return g_channels;
 }
 
 void bsp_status_led_set_override(bool enabled, uint8_t channels) {

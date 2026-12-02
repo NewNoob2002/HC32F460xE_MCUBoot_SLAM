@@ -11,7 +11,7 @@ extern "C" {
 /* Wake reason bit mask; several bits may be set at once. */
 enum {
     BSP_WAKE_NONE = 0U,
-    BSP_WAKE_TIMER = 1U << 0,      /* Wakeup timer (WKTM) expired. */
+    BSP_WAKE_TIMER = 1U << 0,      /* WKTM or Timer0 compare matched. */
     BSP_WAKE_BUTTON = 1U << 1,     /* PA8 test switch closed (falling edge, active low). */
     BSP_WAKE_POWER_GOOD = 1U << 2, /* PA5 PG rising edge: external input power attached. */
     BSP_WAKE_OTHER = 1U << 3,      /* Another enabled interrupt, or the source could not be identified. */
@@ -30,27 +30,31 @@ typedef enum {
     BSP_STOP_FAIL_UART_DRAIN,
 } bsp_stop_fail_cause_t;
 
-/* Upper bound for one Stop interval. It stays well below the TPL5010 deadline so the caller can feed the external
- * watchdog after every timer wake. */
-#define BSP_LOW_POWER_MAX_SLEEP_MS 30000UL
+/* Largest nominal Stop interval within the TPL5010 deadline at minimum LRC, including the feed and awake margins. */
+#define BSP_LOW_POWER_MAX_SLEEP_MS 47600UL
 
 /** Captures CKSR and clears latched SRAM check and SRAM NMI flags at application startup. */
 uint32_t bsp_low_power_capture_sram_check(void);
 
-/* Configures PA8 as pulled-up input with EIRQ8 falling-edge wake, PA5 EIRQ5 rising-edge wake and the WKTM wakeup
- * timer. Call after bsp_charger_signals_init() with write protection unlocked; PA5 stays a plain readable input. */
+/* Configures PA8 falling-edge wake with a pull-up, PA5 rising-edge wake, and starts the XTAL32 probe.
+ * Call after bsp_charger_signals_init() and bsp_timebase_init(), with write protection unlocked. */
 bool bsp_low_power_init(void);
+
+/** Poll during awake startup. Returns true when Timer0 and WKTM have a selected clock and Stop is ready. */
+bool bsp_low_power_poll_clock(void);
+
+/** Returns true when the verified XTAL32 is selected for Stop timing. */
+bool bsp_low_power_xtal32_active(void);
 
 /* True while PA8 reads low (switch closed). False before initialisation. */
 bool bsp_low_power_button_active(void);
 
-/* Turns off switchable loads (status LEDs), enters Stop for at most sleep_ms (1..BSP_LOW_POWER_MAX_SLEEP_MS) and
- * returns the wake reason mask. Before returning it restores the pre-sleep system clock and advances bsp_millis() by
- * the measured sleep time. It never resets the MCU and does not feed the external watchdog; the caller feeds it
- * immediately after return. */
+/* Blanks the status LEDs and enters Stop for 1..BSP_LOW_POWER_MAX_SLEEP_MS on LRC, or up to 55400 ms on XTAL32.
+ * Restores the pre-sleep clock and LED output and advances bsp_millis() from elapsed ticks at nominal 32768 Hz.
+ * The caller is responsible for feeding the external watchdog. */
 uint32_t bsp_low_power_stop(uint32_t sleep_ms);
 
-/* Milliseconds actually spent in the last bsp_low_power_stop(), derived from the wakeup timer. */
+/* Duration of the last bsp_low_power_stop(), in milliseconds at the nominal timer frequency. */
 uint32_t bsp_low_power_last_sleep_ms(void);
 
 /** Returns the number of valid Stop attempts that observed disabled SRAM check flags. */

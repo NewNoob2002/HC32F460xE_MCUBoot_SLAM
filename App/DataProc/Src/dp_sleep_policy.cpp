@@ -1,11 +1,13 @@
 #include "SleepPolicy.h"
 
+#include <algorithm>
+
 namespace dp {
 void SleepPolicy::reset(uint32_t now_ms) {
     awake_since_ms_ = now_ms;
     required_awake_ms_ = config_.idle_ms;
     consecutive_timer_wakes_ = 0U;
-    fast_resleep_ = false;
+    timer_wake_pending_ = false;
 }
 
 uint32_t SleepPolicy::evaluate(const SleepInputs& in) {
@@ -15,7 +17,7 @@ uint32_t SleepPolicy::evaluate(const SleepInputs& in) {
     const bool external_blocker =
         in.power_good || in.button_active || in.usb_configured || in.usb_activity || in.debug_active;
     if (external_blocker) {
-        fast_resleep_ = false;
+        timer_wake_pending_ = false;
         consecutive_timer_wakes_ = 0U;
         awake_since_ms_ = in.now_ms;
         required_awake_ms_ = config_.idle_ms;
@@ -27,22 +29,23 @@ uint32_t SleepPolicy::evaluate(const SleepInputs& in) {
     if (in.watchdog_pulse_active)
         return 0U;
 
-    if (static_cast<uint32_t>(in.now_ms - awake_since_ms_) < required_awake_ms_)
+    const uint32_t led_window_ms = timer_wake_pending_ && in.led_visible ? config_.led_window_ms : 0U;
+    if (static_cast<uint32_t>(in.now_ms - awake_since_ms_) < std::max(required_awake_ms_, led_window_ms))
         return 0U;
 
-    fast_resleep_ = false;
+    timer_wake_pending_ = false;
     return config_.sleep_interval_ms;
 }
 
 void SleepPolicy::onWake(uint32_t wake_bits, uint32_t now_ms, uint32_t slept_ms) {
     stats_.last_wake_bits = wake_bits;
     stats_.last_sleep_ms = slept_ms;
+    awake_since_ms_ = now_ms;
+    timer_wake_pending_ = wake_bits == hal::WakeTimer;
 
     if ((wake_bits & hal::WakeFailed) != 0U) {
         ++stats_.failed;
-        fast_resleep_ = false;
         consecutive_timer_wakes_ = 0U;
-        awake_since_ms_ = now_ms;
         required_awake_ms_ = config_.retry_backoff_ms;
         return;
     }
@@ -56,22 +59,15 @@ void SleepPolicy::onWake(uint32_t wake_bits, uint32_t now_ms, uint32_t slept_ms)
     if ((wake_bits & hal::WakePowerGood) != 0U)
         ++stats_.pg_wakes;
 
-    if (wake_bits == hal::WakeTimer) {
+    if (timer_wake_pending_) {
         ++consecutive_timer_wakes_;
+        required_awake_ms_ = 0U;
         if (config_.battery_check_wakes != 0U && consecutive_timer_wakes_ >= config_.battery_check_wakes) {
             consecutive_timer_wakes_ = 0U;
-            fast_resleep_ = false;
-            awake_since_ms_ = now_ms;
             required_awake_ms_ = config_.awake_window_ms;
-        } else {
-            fast_resleep_ = true;
-            awake_since_ms_ = now_ms;
-            required_awake_ms_ = 0U;
         }
     } else {
         consecutive_timer_wakes_ = 0U;
-        fast_resleep_ = false;
-        awake_since_ms_ = now_ms;
         required_awake_ms_ = config_.idle_ms;
     }
 }

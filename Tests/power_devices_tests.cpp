@@ -392,14 +392,30 @@ static void batteryLed() {
     power.battery_status_result[1] = hal::AddressNack;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::NoPack);
     power.battery_status_result[0] = hal::Ok;
+    power.battery_telemetry[0].relative_soc_percent = 100U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level4);
+    power.battery_telemetry[0].relative_soc_percent = 80U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level4);
+    power.battery_telemetry[0].relative_soc_percent = 79U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level3);
+    power.battery_telemetry[0].relative_soc_percent = 60U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level3);
+    power.battery_telemetry[0].relative_soc_percent = 59U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level2);
+    power.battery_telemetry[0].relative_soc_percent = 40U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level2);
+    power.battery_telemetry[0].relative_soc_percent = 39U;
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level1);
     power.battery_telemetry[0].relative_soc_percent = 21U;
-    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Idle);
+    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Level1);
     power.battery_telemetry[0].relative_soc_percent = 20U;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Low);
     power.battery_telemetry[0].relative_soc_percent = 9U;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::Critical);
+    power.battery_telemetry[0].relative_soc_percent = 85U;
     power.battery_telemetry[0].current_ma = 21;
-    assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::SlowCharging); // Charger read pending.
+    assert(dp::batteryLedMode(power, charger)
+           == dp::BatteryLedMode::SlowCharging); // Charger read pending, charging wins.
     power.charger_status_result = hal::Ok;
     power.charger_telemetry.status_flags = 0x08U; // CHG_STAT = 2, fast charge.
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::FastCharging);

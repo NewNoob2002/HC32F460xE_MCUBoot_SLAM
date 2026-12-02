@@ -21,15 +21,18 @@ void Diagnostics::report(uint32_t now_ms) {
     pullAll();
     snapshot_.uptime_ms = now_ms - started_ms_;
     ++snapshot_.report_count;
+    if (read_stack_)
+        snapshot_.stack = read_stack_();
     CORE_DEBUG_PRINTF("diag uptime=%lu loops=%lu wdog=%u pulse=%u usb_cfg=%u usb_state=%d usb_err=%lu usb_last=%d "
-                      "chg_valid=%u chg_int=%u chg_pg=%u",
+                      "chg_valid=%u chg_int=%u chg_pg=%u stack=%lu/%lu",
                       static_cast<unsigned long>(snapshot_.uptime_ms),
                       static_cast<unsigned long>(snapshot_.system.loop_count),
                       snapshot_.system.watchdog_ready ? 1U : 0U, snapshot_.system.watchdog_pulse_active ? 1U : 0U,
                       static_cast<unsigned>(snapshot_.update.usb.configured), snapshot_.update.usb.manager_state,
                       static_cast<unsigned long>(snapshot_.update.usb.errors), snapshot_.update.usb.last_result,
                       snapshot_.charger.valid ? 1U : 0U, snapshot_.charger.interrupt_asserted ? 1U : 0U,
-                      snapshot_.charger.power_good ? 1U : 0U);
+                      snapshot_.charger.power_good ? 1U : 0U, static_cast<unsigned long>(snapshot_.stack.peak_bytes),
+                      static_cast<unsigned long>(snapshot_.stack.size_bytes));
 }
 int Diagnostics::onEvent(EventParam* event) {
     if (!event)

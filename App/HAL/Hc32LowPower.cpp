@@ -41,6 +41,14 @@ uint32_t Hc32LowPower::lastSleepMs() const {
     return bsp_low_power_last_sleep_ms();
 }
 
+bool Hc32LowPower::pollClock() const {
+    return bsp_low_power_poll_clock();
+}
+
+bool Hc32LowPower::xtal32Active() const {
+    return bsp_low_power_xtal32_active();
+}
+
 uint32_t Hc32LowPower::captureSramCheckAtBoot() const {
     return bsp_low_power_capture_sram_check();
 }

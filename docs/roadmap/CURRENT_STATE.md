@@ -140,13 +140,21 @@ The HC32 USB device port asserts software VBUS-valid after core reset and
 before connection. PA4 is MP2762A INT#, and PA5 is PG (inverted ACOK#).
 PA7/PB0/PB1 ADC telemetry no longer exists; future telemetry comes from
 MP2762A/BQ40Z50 registers. The LEDs are active-low red PB6 and blue PB5.
-The production App keeps both LEDs off before the first pack read and on
-battery power above 20% J2 SOC. Red shows a heartbeat at 10–20%, a fast blink
+The production App keeps both LEDs off before the first pack read. On battery
+power above 20% J2 SOC, blue blinks 1–4 times per 3 s burst (150 ms on /
+250 ms off: 21–39% -> 1, 40–59% -> 2, 60–79% -> 3, 80–100% -> 4), anchored on
+mode entry and Stop wake. Red shows a heartbeat at 10–20%, a fast blink
 below 10%, and a double blink with no J2 pack. Charging blinks blue at
 500 ms on/off during MP2762A fast charge and 1,000 ms on/off otherwise. The
 BQ40Z50 FC flag or MP2762A charge-done state selects solid blue. PA8 button
-and power-good Stop wakes show solid blue for 200 ms. Timer wakes add no
-indication. USB update activity and errors take priority over the wake flash,
+and power-good Stop wakes show solid blue for 200 ms. The default Stop interval
+is 40 s. Timer0 and WKTM use the 32.768 kHz XTAL32 after a startup frequency check
+against the main crystal. If the check fails or times out, they use nominal LRC
+with its original watchdog margin. Debug wake logs report `clk=x` or `clk=l`.
+On timer wakes, the App runs the existing battery LED
+pattern for 1.7 s when the selected mode is visible. With the LEDs idle, it can
+return to Stop immediately. Every tenth timer wake allows 3 s for battery refresh.
+USB update activity and errors take priority over the wake flash,
 and manual override still applies except during errors. APP_PRIMARY's red+blue
 heartbeat is used only by the Phase 2 HIL build. The cyan diagnostic mode was
 removed.

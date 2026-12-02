@@ -25,6 +25,18 @@ StatusLedPolicy statusLedPolicy(dp::BatteryLedMode battery, usb_fw_update_activi
         case dp::BatteryLedMode::NoPack:
             policy.mode = BSP_STATUS_LED_MODE_APP_NO_PACK;
             break;
+        case dp::BatteryLedMode::Level1:
+            policy.mode = BSP_STATUS_LED_MODE_APP_LEVEL_1;
+            break;
+        case dp::BatteryLedMode::Level2:
+            policy.mode = BSP_STATUS_LED_MODE_APP_LEVEL_2;
+            break;
+        case dp::BatteryLedMode::Level3:
+            policy.mode = BSP_STATUS_LED_MODE_APP_LEVEL_3;
+            break;
+        case dp::BatteryLedMode::Level4:
+            policy.mode = BSP_STATUS_LED_MODE_APP_LEVEL_4;
+            break;
     }
     if (activity == USB_FW_UPDATE_ACTIVITY_ACTIVE)
         policy.mode = BSP_STATUS_LED_MODE_UPDATE;

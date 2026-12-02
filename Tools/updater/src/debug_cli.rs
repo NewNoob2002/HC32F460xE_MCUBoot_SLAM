@@ -263,7 +263,10 @@ pub(crate) fn run(arguments: Arguments) -> CliResult<()> {
             } else {
                 "active"
             };
-            println!("session={session} dropped={}", log.dropped);
+            println!(
+                "session={session} dropped={} checkpoint={}",
+                log.dropped, log.checkpoint_s
+            );
             println!(
                 "{:>5}  {:>16}  {:>5}  {:>13}  {:>10}  {:>10}  {:>5}",
                 "index", "elapsed", "SOC %", "remaining mAh", "voltage mV", "boot_index", "flags"

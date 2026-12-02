@@ -510,7 +510,8 @@ void dischargeLogTests() {
     Fixture f;
     uint8_t start = 0U;
     auto page = f.request(0x42U, &start, 1U);
-    assert(page.length == 10U && page.payload[2] == Log::Version && page.payload[3] == 0U);
+    assert(page.length == 14U && page.payload[2] == Log::Version && page.payload[3] == 0U);
+    assert(debug::read32(page.payload + 10U) == 0U);
     f.request(0x42U, nullptr, 0U, debug::Status::BadFrame);
     f.request(0x43U, &start, 1U, debug::Status::BadFrame);
     f.request(0x43U, nullptr, 0U, debug::Status::Locked);
@@ -526,20 +527,22 @@ void dischargeLogTests() {
     assert(f.discharge.poll(2000U, Log::Supply::External, true, &pack));
     assert(f.discharge.poll(3000U, Log::Supply::External, true, &pack));
     page = f.request(0x42U, &start, 1U);
-    assert(page.length == 252U && page.payload[2] == Log::Version);
+    assert(page.length == debug::MaxPayload && page.payload[2] == 3U);
     assert(page.payload[3] == Log::Capacity && page.payload[4] == 22U);
     assert(page.payload[5] == 1U && debug::read32(page.payload + 6U) == 1U);
-    const auto* first = page.payload + 10U;
+    assert(debug::read32(page.payload + 10U) == Log::Capacity + 1U);
+    const auto* first = page.payload + 14U;
     assert(debug::read32(first) == 0U && first[4] == 80U && debug::read16(first + 5U) == 1800U);
     assert(debug::read16(first + 7U) == 7800U && first[9] == 0U && first[10] == Log::Started);
     start = 22U;
     page = f.request(0x42U, &start, 1U);
-    assert(page.length == 252U && page.payload[3] == Log::Capacity && page.payload[4] == 22U);
-    assert(debug::read32(page.payload + 10U) == 22U && page.payload[19] == 22U);
-    assert(page.payload[20] == Log::AfterReset);
+    assert(page.length == debug::MaxPayload && page.payload[3] == Log::Capacity && page.payload[4] == 22U);
+    assert(debug::read32(page.payload + 10U) == Log::Capacity + 1U);
+    assert(debug::read32(page.payload + 14U) == 22U && page.payload[23] == 22U);
+    assert(page.payload[24] == Log::AfterReset);
     start = 44U;
     page = f.request(0x42U, &start, 1U);
-    assert(page.length == 54U && page.payload[3] == Log::Capacity && page.payload[4] == Log::Capacity - start);
+    assert(page.length == 58U && page.payload[3] == Log::Capacity && page.payload[4] == Log::Capacity - start);
     const auto* last = page.payload + page.length - Log::RecordSize;
     assert(debug::read32(last) == Log::Capacity - 1U && last[9] == Log::Capacity - 1U && last[10] == Log::AfterReset);
     start = Log::Capacity + 1U;
@@ -549,10 +552,12 @@ void dischargeLogTests() {
     f.discharge_store.fail = true;
     f.request(0x43U, nullptr, 0U, debug::Status::StorageError);
     assert(f.discharge.count() == Log::Capacity && f.discharge.ended());
+    assert(f.discharge.checkpointS() == Log::Capacity + 1U);
     f.discharge_store.fail = false;
     assert(f.request(0x43U).length == 2U);
     f.discharge.init(0U);
     assert(f.discharge.count() == 0U && f.discharge.dropped() == 0U && !f.discharge.ended());
+    assert(f.discharge.checkpointS() == 0U);
     assert(f.store.writes == 0U);
 }
 

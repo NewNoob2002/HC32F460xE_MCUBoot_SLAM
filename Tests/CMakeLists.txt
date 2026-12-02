@@ -322,6 +322,9 @@ add_library(debug_crc STATIC ${PROJECT_SOURCE_DIR}/components/fw_update/src/prot
 target_include_directories(debug_crc PUBLIC ${PROJECT_SOURCE_DIR}/components/fw_update/include)
 add_library(app_discharge_log STATIC ${PROJECT_SOURCE_DIR}/App/DataProc/Src/dp_discharge_log.cpp)
 app_cpp_options(app_discharge_log)
+target_compile_definitions(app_discharge_log PUBLIC
+    APP_DISCHARGE_PERIODIC_S=${APP_DISCHARGE_PERIODIC_S}
+    APP_DISCHARGE_CHECKPOINT_S=${APP_DISCHARGE_CHECKPOINT_S})
 target_link_libraries(app_discharge_log PUBLIC debug_crc)
 add_executable(dp_discharge_log_tests dp_discharge_log_tests.cpp)
 target_link_libraries(dp_discharge_log_tests PRIVATE app_discharge_log)

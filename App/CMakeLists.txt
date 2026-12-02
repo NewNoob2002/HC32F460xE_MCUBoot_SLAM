@@ -2,9 +2,10 @@ option(APP_AUTO_CONFIRM "Confirm the running MCUboot image at startup" ON)
 option(APP_SLEEP_ENABLE "Enable battery-only Stop sleep in the production App" ON)
 option(APP_DISCHARGE_LOG "Enable battery discharge logging for the test build (turn off or review before release)" ON)
 set(APP_SLEEP_IDLE_MS "30000" CACHE STRING "Idle time before Stop sleep (ms)")
-set(APP_SLEEP_INTERVAL_MS "30000" CACHE STRING "Single Stop sleep interval (ms)")
+set(APP_SLEEP_INTERVAL_MS "40000" CACHE STRING "Single Stop sleep interval at nominal LRC (ms)")
 set(APP_SLEEP_BATTERY_CHECK_WAKES "10" CACHE STRING "Timer wakes between battery refresh windows")
 set(APP_SLEEP_AWAKE_WINDOW_MS "3000" CACHE STRING "Awake window for battery refresh (ms)")
+set(APP_SLEEP_LED_WINDOW_MS "1700" CACHE STRING "Awake window for visible status LEDs on timer wakes (ms)")
 set(APP_VERSION "1.0.0" CACHE STRING "MCUboot application image version")
 hc32_parse_version(APP_VERSION "${APP_VERSION}")
 set(APP_PHASE2_HIL_MODE "0" CACHE STRING "Phase 2 HIL mode: 0=off, 1=storage, 2=pending")
@@ -58,11 +59,14 @@ target_include_directories(app_firmware PRIVATE
 target_compile_definitions(app_firmware PRIVATE
     APP_AUTO_CONFIRM=$<BOOL:${APP_AUTO_CONFIRM}>
     APP_DISCHARGE_LOG=$<BOOL:${APP_DISCHARGE_LOG}>
+    APP_DISCHARGE_PERIODIC_S=${APP_DISCHARGE_PERIODIC_S}
+    APP_DISCHARGE_CHECKPOINT_S=${APP_DISCHARGE_CHECKPOINT_S}
     APP_SLEEP_ENABLE=$<BOOL:${APP_SLEEP_ENABLE}>
     APP_SLEEP_IDLE_MS=${APP_SLEEP_IDLE_MS}U
     APP_SLEEP_INTERVAL_MS=${APP_SLEEP_INTERVAL_MS}U
     APP_SLEEP_BATTERY_CHECK_WAKES=${APP_SLEEP_BATTERY_CHECK_WAKES}U
     APP_SLEEP_AWAKE_WINDOW_MS=${APP_SLEEP_AWAKE_WINDOW_MS}U
+    APP_SLEEP_LED_WINDOW_MS=${APP_SLEEP_LED_WINDOW_MS}U
     APP_PHASE2_HIL_MODE=${APP_PHASE2_HIL_MODE}
     APP_VERSION_MAJOR=${APP_VERSION_MAJOR_VALUE}
     APP_VERSION_MINOR=${APP_VERSION_MINOR_VALUE}

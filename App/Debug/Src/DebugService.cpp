@@ -291,13 +291,13 @@ Status Service::settingsRequest(const Frame& r, uint8_t* payload, std::size_t& l
 }
 #if APP_DISCHARGE_LOG
 Status Service::dischargeLogPage(uint8_t start, uint8_t* payload, std::size_t& length) const {
-    constexpr std::size_t HeaderSize = 8U;
+    constexpr std::size_t HeaderSize = 12U;
     constexpr std::size_t RecordsPerPage = (MaxPayload - 2U - HeaderSize) / dp::DischargeLog::RecordSize;
     const uint8_t total = discharge_log_->count();
     if (start > total)
         return Status::OutOfRange;
 
-    // Header: version, total, page count, ended, dropped (LE32), followed by 11-byte records.
+    // Header: version, total, page count, ended, dropped and checkpoint seconds (both LE32).
     const auto available = static_cast<std::size_t>(total - start);
     const auto count = static_cast<uint8_t>(available < RecordsPerPage ? available : RecordsPerPage);
     payload[length++] = dp::DischargeLog::Version;
@@ -305,6 +305,8 @@ Status Service::dischargeLogPage(uint8_t start, uint8_t* payload, std::size_t& l
     payload[length++] = count;
     payload[length++] = discharge_log_->ended() ? 1U : 0U;
     write32(payload + length, discharge_log_->dropped());
+    length += 4U;
+    write32(payload + length, discharge_log_->checkpointS());
     length += 4U;
     for (uint8_t i = 0U; i < count; ++i) {
         const auto* record = discharge_log_->record(static_cast<uint8_t>(start + i));
