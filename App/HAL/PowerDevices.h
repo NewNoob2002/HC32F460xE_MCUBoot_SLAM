@@ -94,6 +94,8 @@ class PowerDevices {
     virtual uint32_t recoveries() = 0;
     /** Platform error from the latest bus recovery attempt, or 0 on success or if unavailable. */
     virtual int lastRecoveryError() = 0;
+    /** Bus fault trigger as packed by the platform, or 0 if none or unavailable. */
+    virtual uint32_t busFaultTrigger() = 0;
 
   protected:
     ~PowerDevices() = default;

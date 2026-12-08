@@ -33,6 +33,9 @@ int bsp_i2c2_read_reg(uint8_t address, uint8_t reg, uint8_t* data, uint32_t leng
 uint32_t bsp_i2c2_recovery_count(void) {
     return 7U;
 }
+uint32_t bsp_i2c2_fault_trigger(void) {
+    return 0x0BF90CF6U;
+}
 }
 
 int main() {
@@ -59,6 +62,10 @@ int main() {
         {BSP_I2C2_ERR_RX_STOP_TIMEOUT, hal::ReceiveStopTimeout},
         {BSP_I2C2_ERR_STOP_TIMEOUT, hal::StopTimeout},
         {BSP_I2C2_ERR_ARBITRATION_LOST, hal::ArbitrationLost},
+        {BSP_I2C2_ERR_ARB_LOST_ADDR, hal::ArbitrationLostAddress},
+        {BSP_I2C2_ERR_ARB_LOST_TX, hal::ArbitrationLostTransmit},
+        {BSP_I2C2_ERR_ARB_LOST_RESTART, hal::ArbitrationLostRestart},
+        {BSP_I2C2_ERR_ARB_LOST_RX, hal::ArbitrationLostReceive},
         {std::numeric_limits<int>::min(), hal::UnknownError},
         {1, hal::UnknownError},
     };
@@ -72,6 +79,7 @@ int main() {
         assert(bus.readReg(0x08U, 0x01U, &byte, 1U) == test.expected);
     }
     assert(bus.recoveries() == 7U);
+    assert(bus.faultTrigger() == 0x0BF90CF6U);
     result = BSP_I2C2_ERR_INIT;
     assert(bus.lastRecoveryError() == BSP_I2C2_ERR_INIT);
     result = BSP_I2C2_OK;

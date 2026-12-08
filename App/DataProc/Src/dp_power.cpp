@@ -22,9 +22,9 @@ bool PowerNode::init(DataBroker& broker, uint32_t now_ms) {
                       state_.battery_alternate_probe_result, state_.source_probe_result, state_.charger_probe_result,
                       state_.battery_alternate_identity_result);
     if (state_.bus_init_result == hal::Ok) {
-        // The charger powers up with a 1.5 A input limit; cap it to the source before the first tick so a
-        // 500 mA USB port is not dragged down while the pack is still being detected.
-        state_.source_status_result = devices_.readSource(&state_.source_contract);
+        // The battery-powered charge board keeps the MP2762A alive, so the fixed input limit is written once here and
+        // afterwards only when the read-back differs. HUSB238 is not consulted: its reads failed under charge load
+        // and each failure swung the input limit, which in turn disturbed I2C2 (HIL 2026-12-06).
         updateInputLimit();
         state_.charger_control_result = devices_.setInputCurrentLimit(state_.input_limit_ma);
         // Packs may be inserted after startup, so both addresses are polled regardless of the init probe.
@@ -37,26 +37,54 @@ void PowerNode::refreshDevices() {
         state_.battery_status_result[i] = devices_.readBattery(BatterySlots[i], &state_.battery_telemetry[i]);
     }
     state_.charger_status_result = devices_.readCharger(&state_.charger_telemetry);
-    state_.source_status_result = devices_.readSource(&state_.source_contract);
-    updateChargerMode();
-    // Read back after control so telemetry shows what the charger actually holds.
+    // Read before control: a matching configuration means no write this tick, so steady state is read-only.
     state_.charger_configuration_result = devices_.readChargerConfiguration(&state_.charger_configuration);
+    config_written_ = false;
+    updateChargerMode();
+    // Read back after a write so telemetry shows what the charger actually holds.
+    if (config_written_)
+        state_.charger_configuration_result = devices_.readChargerConfiguration(&state_.charger_configuration);
     const uint32_t recoveries = devices_.recoveries();
+    state_.bus_fault_trigger = devices_.busFaultTrigger();
     if (recoveries != state_.bus_recoveries)
-        CORE_DEBUG_PRINTF("bus recovered, total=%lu last_error=%d", static_cast<unsigned long>(recoveries),
-                          devices_.lastRecoveryError());
+        CORE_DEBUG_PRINTF("bus recovered, total=%lu last_error=%d trigger=0x%08lx",
+                          static_cast<unsigned long>(recoveries), devices_.lastRecoveryError(),
+                          static_cast<unsigned long>(state_.bus_fault_trigger));
     state_.bus_recoveries = recoveries;
     ++refresh_count_;
 }
 void PowerNode::updateInputLimit() {
-    const uint16_t previous = state_.source_limit_ma;
-    state_.source_limit_ma = state_.source_status_result == hal::Ok ? state_.source_contract.current_limit_ma : 500U;
-    const auto headroom = static_cast<uint16_t>(state_.source_limit_ma * SourceHeadroomPercent / 100U);
-    const auto setting = static_cast<uint16_t>(settingValue(settings_, InputCurrentKey));
-    state_.input_limit_ma = setting < headroom ? setting : headroom;
-    if (state_.source_limit_ma != previous)
-        CORE_DEBUG_PRINTF("source result=%d limit=%umA input=%umA", state_.source_status_result,
-                          static_cast<unsigned>(state_.source_limit_ma), static_cast<unsigned>(state_.input_limit_ma));
+    // Fixed by settings; the MP2762A's own input-voltage regulation protects a weak source. source_limit_ma stays 0
+    // (unknown) because the HUSB238 is no longer read at runtime.
+    state_.input_limit_ma = static_cast<uint16_t>(settingValue(settings_, InputCurrentKey));
+}
+bool PowerNode::chargerHolds(bool suspend, bool charge, uint16_t voltage_mv, uint16_t current_ma) const {
+    // Register encodings follow hal::MP2762A (datasheet Rev 1.1): 50 mA/LSB in bits 6:0, VBATT_REG in bits 6:1.
+    constexpr uint8_t SuspEn = 0x08U;
+    constexpr uint8_t ChgEn = 0x10U;
+    constexpr uint8_t CodeMask = 0x7FU;
+    const auto step50 = [](uint16_t ma) {
+        return static_cast<uint8_t>(ma / 50U > CodeMask ? CodeMask : ma / 50U);
+    };
+    if (state_.charger_configuration_result != hal::Ok || state_.charger_control_result != hal::Ok)
+        return false;
+    const auto& config = state_.charger_configuration;
+    const uint8_t control = suspend ? SuspEn : charge ? ChgEn : 0U;
+    if ((config.control_flags & (SuspEn | ChgEn)) != control)
+        return false;
+    if (suspend)
+        return true;
+    const uint8_t input = step50(state_.input_limit_ma);
+    if ((config.input_current_limit_code & CodeMask) != input
+        || (config.secondary_input_current_limit_code & CodeMask) != input)
+        return false;
+    if (!charge)
+        return true;
+    if (voltage_mv != 0U
+        && (config.charge_voltage_code & 0x7EU)
+               != static_cast<uint8_t>(((voltage_mv - hal::PowerDevices::MinChargeVoltageMv) / 25U) << 1U))
+        return false;
+    return (config.charge_current_code & CodeMask) == step50(current_ma);
 }
 void PowerNode::updateChargerMode() {
     // Only the J2 pack is charged; the output-only pack must not keep the charger awake.
@@ -75,7 +103,7 @@ void PowerNode::updateChargerMode() {
             charger_ticks_ = 0U;
         }
     }
-    // Applied every tick: the charger is input powered and returns to its defaults after a replug.
+    // Targets are evaluated every tick, but registers are written only when the read-back differs.
     updateInputLimit();
     if (present) {
         state_.charger_control_result = applyChargeLimits();
@@ -88,6 +116,12 @@ void PowerNode::updateChargerMode() {
         const auto current = static_cast<uint16_t>(settingValue(settings_, ChargeCurrentKey));
         const bool charge =
             settingValue(settings_, ChargeEnableKey) != 0 && current >= hal::PowerDevices::MinChargeCurrentMa;
+        if (chargerHolds(suspend, charge, 0U, current)) {
+            state_.charger_control_result = hal::Ok;
+            logMode(previous);
+            return;
+        }
+        config_written_ = true;
         // Stop before unrelated writes; a failed input-limit write must never bypass an explicit disable.
         const hal::Status stop_result = suspend || !charge ? devices_.setChargerState(suspend, false) : hal::Ok;
         state_.charger_control_result = suspend ? hal::Ok : devices_.setInputCurrentLimit(state_.input_limit_ma);
@@ -101,6 +135,9 @@ void PowerNode::updateChargerMode() {
         if (state_.charger_control_result != hal::Ok)
             (void)devices_.setChargerState(suspend, false);
     }
+    logMode(previous);
+}
+void PowerNode::logMode(ChargerMode previous) const {
     if (state_.charger_mode != previous)
         CORE_DEBUG_PRINTF("charger mode %u->%u result=%d", static_cast<unsigned>(previous),
                           static_cast<unsigned>(state_.charger_mode), state_.charger_control_result);
@@ -127,6 +164,9 @@ hal::Status PowerNode::applyChargeLimits() {
     state_.charge_allowed = allowed;
     state_.charge_target_mv = allowed ? voltage : 0U;
     state_.charge_target_ma = allowed ? current : 0U;
+    if (chargerHolds(false, allowed, voltage, current))
+        return hal::Ok;
+    config_written_ = true;
     if (!allowed) {
         const hal::Status stop_result = devices_.setChargerState(false, false);
         const hal::Status input_result = devices_.setInputCurrentLimit(state_.input_limit_ma);

@@ -40,6 +40,14 @@ hal::Status fromBsp(int result) {
             return hal::StopTimeout;
         case BSP_I2C2_ERR_ARBITRATION_LOST:
             return hal::ArbitrationLost;
+        case BSP_I2C2_ERR_ARB_LOST_ADDR:
+            return hal::ArbitrationLostAddress;
+        case BSP_I2C2_ERR_ARB_LOST_TX:
+            return hal::ArbitrationLostTransmit;
+        case BSP_I2C2_ERR_ARB_LOST_RESTART:
+            return hal::ArbitrationLostRestart;
+        case BSP_I2C2_ERR_ARB_LOST_RX:
+            return hal::ArbitrationLostReceive;
         default:
             return hal::UnknownError;
     }
@@ -54,6 +62,9 @@ uint32_t Hc32I2cBus::recoveries() {
 }
 int Hc32I2cBus::lastRecoveryError() {
     return bsp_i2c2_last_recovery_error();
+}
+uint32_t Hc32I2cBus::faultTrigger() {
+    return bsp_i2c2_fault_trigger();
 }
 Status Hc32I2cBus::probe(uint8_t address) {
     return fromBsp(bsp_i2c2_probe(address));

@@ -24,6 +24,10 @@ enum Status : int {
     ProtocolError = -17,
     StopTimeout = -18,
     ArbitrationLost = -19,
+    ArbitrationLostAddress = -20,
+    ArbitrationLostTransmit = -21,
+    ArbitrationLostRestart = -22,
+    ArbitrationLostReceive = -23,
     VerifyError = -24,
     UnknownError = -25,
 };

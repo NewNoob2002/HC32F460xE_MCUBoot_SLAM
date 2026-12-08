@@ -44,12 +44,22 @@ _Static_assert(BOOT_EXTERNAL_WATCHDOG_IDLE_LEVEL != BOOT_EXTERNAL_WATCHDOG_ACTIV
 #define BSP_USB_VBUS_FUNCTION       GPIO_FUNC_10
 #define BSP_I2C2                    CM_I2C2
 #define BSP_I2C2_CLOCK              FCG1_PERIPH_I2C2
+#if defined(BSP_I2C2_V10_PINS)
+/* V1.0 bench test only: I2C2 on PA9 SCL / PA8 SDA. PA8 is not used as the power button in this build. */
+#define BSP_I2C2_SCL_PORT           GPIO_PORT_A
+#define BSP_I2C2_SCL_PIN            GPIO_PIN_09
+#define BSP_I2C2_SCL_FUNCTION       GPIO_FUNC_51
+#define BSP_I2C2_SDA_PORT           GPIO_PORT_A
+#define BSP_I2C2_SDA_PIN            GPIO_PIN_08
+#define BSP_I2C2_SDA_FUNCTION       GPIO_FUNC_50
+#else
 #define BSP_I2C2_SCL_PORT           GPIO_PORT_A
 #define BSP_I2C2_SCL_PIN            GPIO_PIN_03
 #define BSP_I2C2_SCL_FUNCTION       GPIO_FUNC_51
 #define BSP_I2C2_SDA_PORT           GPIO_PORT_A
 #define BSP_I2C2_SDA_PIN            GPIO_PIN_02
 #define BSP_I2C2_SDA_FUNCTION       GPIO_FUNC_50
+#endif
 #define BSP_I2C2_BAUDRATE           100000UL
 /* MP2762A INT# (CHARGE_STAT1) and inverted ACOK# (PG); both have external 100 kOhm pull-ups. */
 #define BSP_CHARGER_SIGNAL_PORT     GPIO_PORT_A

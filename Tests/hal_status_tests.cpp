@@ -23,6 +23,8 @@ int main() {
     static_assert(hal::ProtocolError == -17, "debug-link status changed");
     static_assert(hal::StopTimeout == -18, "debug-link status changed");
     static_assert(hal::ArbitrationLost == -19, "debug-link status changed");
+    static_assert(hal::ArbitrationLostAddress == -20 && hal::ArbitrationLostReceive == -23,
+                  "debug-link status changed");
     static_assert(hal::VerifyError == -24, "debug-link status changed");
     assert(static_cast<int>(hal::Ok) == 0);
     return 0;

@@ -23,6 +23,10 @@ static bool g_bus_fault;
 static uint32_t g_last_recovery_ms;
 static uint32_t g_recoveries;
 static int g_last_recovery_error;
+/* Diagnostics: the latest failed transfer (address << 8 | int8 error), and a snapshot of the START failure that last
+ * faulted the bus together with the failure before it. */
+static uint16_t g_last_failure;
+static uint32_t g_fault_trigger;
 
 static bool status_is_set(uint32_t flag) {
     return I2C_GetStatus(BSP_I2C2, flag) == SET;
@@ -74,14 +78,51 @@ static void finish_transfer(void) {
     I2C_Cmd(BSP_I2C2, DISABLE);
 }
 
+static uint16_t pack_failure(uint8_t address, int error) {
+    return (uint16_t)(((uint16_t)address << 8) | (uint8_t)(int8_t)error);
+}
+
+static int note_failure(uint8_t address, int error) {
+    g_last_failure = pack_failure(address, error);
+    return error;
+}
+
 static void abort_transfer(void) {
     (void)I2C_Stop(BSP_I2C2, BSP_I2C2_TIMEOUT);
     finish_transfer();
 }
 
+static int recover(void);
+
+static bool is_arbitration_lost(int error) {
+    return error == BSP_I2C2_ERR_ARBITRATION_LOST
+           || (error <= BSP_I2C2_ERR_ARB_LOST_ADDR && error >= BSP_I2C2_ERR_ARB_LOST_RX);
+}
+
+/* Ends a transfer that failed after START. A NACK leaves the master owning a sane bus, so a STOP suffices. After
+ * arbitration loss the peripheral is no longer master and cannot send STOP (the wait only burns the 30 ms timeout),
+ * and after a mid-transfer timeout a slave may be parked inside a byte holding SDA. Both clear the bus at once so
+ * only this transfer fails, instead of the next START reporting BUS_BUSY and every transfer failing until the
+ * rate-limited recovery (HIL 2026-12-07: 0x0B arbitration loss followed by 0x0C/0x5C BUS_BUSY). */
+static int fail_transfer(uint8_t address, int error) {
+    const bool desync = is_arbitration_lost(error) || error == BSP_I2C2_ERR_ADDR_TIMEOUT
+                        || error == BSP_I2C2_ERR_TX_TIMEOUT || error == BSP_I2C2_ERR_RESTART_TIMEOUT
+                        || error == BSP_I2C2_ERR_RX_ADDR_TIMEOUT || error == BSP_I2C2_ERR_RX_STOP_TIMEOUT
+                        || error == BSP_I2C2_ERR_STOP_TIMEOUT;
+
+    if (desync) {
+        finish_transfer();
+        g_last_recovery_ms = bsp_millis();
+        (void)recover();
+    } else {
+        abort_transfer();
+    }
+    return note_failure(address, error);
+}
+
 static int address_error(int32_t result, bool receive) {
     if (status_is_set(I2C_FLAG_ARBITRATE_FAIL))
-        return BSP_I2C2_ERR_ARBITRATION_LOST;
+        return BSP_I2C2_ERR_ARB_LOST_ADDR;
     if (result == LL_ERR || status_is_set(I2C_FLAG_NACKF))
         return receive ? BSP_I2C2_ERR_RX_ADDR_NACK : BSP_I2C2_ERR_ADDR_NACK;
     return receive ? BSP_I2C2_ERR_RX_ADDR_TIMEOUT : BSP_I2C2_ERR_ADDR_TIMEOUT;
@@ -89,7 +130,7 @@ static int address_error(int32_t result, bool receive) {
 
 static int data_error(void) {
     if (status_is_set(I2C_FLAG_ARBITRATE_FAIL))
-        return BSP_I2C2_ERR_ARBITRATION_LOST;
+        return BSP_I2C2_ERR_ARB_LOST_TX;
     return status_is_set(I2C_FLAG_NACKF) ? BSP_I2C2_ERR_TX_NACK : BSP_I2C2_ERR_TX_TIMEOUT;
 }
 
@@ -113,17 +154,15 @@ static int start_transfer(uint8_t address, uint8_t direction) {
         int error = bus_was_busy ? BSP_I2C2_ERR_BUS_BUSY : BSP_I2C2_ERR_START_TIMEOUT;
 
         abort_transfer();
-        /* No START means the bus is held (typically SDA by a slave): recover on the next transfer. */
+        /* No START means the bus is held (typically SDA by a slave): recover on the next transfer. The failure
+         * before this one usually names the device that left the bus held. */
+        g_fault_trigger = ((uint32_t)pack_failure(address, error) << 16) | g_last_failure;
         g_bus_fault = true;
-        return error;
+        return note_failure(address, error);
     }
     result = I2C_TransAddr(BSP_I2C2, address, direction, BSP_I2C2_TIMEOUT);
-    if (result != LL_OK) {
-        int error = address_error(result, direction == I2C_DIR_RX);
-
-        abort_transfer();
-        return error;
-    }
+    if (result != LL_OK)
+        return fail_transfer(address, address_error(result, direction == I2C_DIR_RX));
     return BSP_I2C2_OK;
 }
 
@@ -158,6 +197,12 @@ static int configure(void) {
         return g_last_recovery_error;
     }
     I2C_BusWaitCmd(BSP_I2C2, ENABLE);
+    /* Reset FLTR (0x10) filters only one I2C clock digitally and leaves the analog filter off; charger switching
+     * spikes on SCL/SDA then desynchronise the BQ40Z50 (HIL 2026-12-07: arbitration loss rising with charge current).
+     * Four I2C clocks (PCLK3/8) stay far below the 100 kHz bit time. */
+    I2C_DigitalFilterConfig(BSP_I2C2, I2C_DIG_FILTER_CLK_DIV4);
+    I2C_DigitalFilterCmd(BSP_I2C2, ENABLE);
+    I2C_AnalogFilterCmd(BSP_I2C2, ENABLE);
     g_bus_fault = !bus_cleared;
     g_ready = true;
     g_last_recovery_error = bus_cleared ? BSP_I2C2_OK : BSP_I2C2_ERR_BUS_BUSY;
@@ -178,6 +223,10 @@ int bsp_i2c2_last_recovery_error(void) {
     return g_last_recovery_error;
 }
 
+uint32_t bsp_i2c2_fault_trigger(void) {
+    return g_fault_trigger;
+}
+
 /* Called before every transfer: a bus marked faulted is cleared and re-initialised once the interval has passed. */
 static int check_bus(void) {
     if (!g_bus_fault)
@@ -185,6 +234,11 @@ static int check_bus(void) {
     if ((uint32_t)(bsp_millis() - g_last_recovery_ms) < BSP_I2C2_RECOVERY_INTERVAL_MS)
         return BSP_I2C2_ERR_BUS_BUSY;
     g_last_recovery_ms = bsp_millis();
+    return recover();
+}
+
+/* Clears the bus and re-initialises the peripheral now; the caller owns the rate limit. */
+static int recover(void) {
     ++g_recoveries;
     /* The App re-locks GPIO (PWPR) before its loop, which would silently drop the pin reconfiguration. Unlock only
      * for the recovery and restore the caller's state, so an init-time recovery does not lock GPIO early. FCG1
@@ -210,10 +264,8 @@ int bsp_i2c2_probe(uint8_t address) {
     result = start_transfer(address, I2C_DIR_TX);
     if (result != BSP_I2C2_OK)
         return result;
-    if (I2C_Stop(BSP_I2C2, BSP_I2C2_TIMEOUT) != LL_OK) {
-        abort_transfer();
-        return BSP_I2C2_ERR_STOP_TIMEOUT;
-    }
+    if (I2C_Stop(BSP_I2C2, BSP_I2C2_TIMEOUT) != LL_OK)
+        return fail_transfer(address, BSP_I2C2_ERR_STOP_TIMEOUT);
     finish_transfer();
     return BSP_I2C2_OK;
 }
@@ -229,16 +281,10 @@ int bsp_i2c2_write(uint8_t address, const uint8_t* data, uint32_t length) {
     if (result != BSP_I2C2_OK)
         return result;
     result = I2C_TransData(BSP_I2C2, data, length, BSP_I2C2_TIMEOUT);
-    if (result != LL_OK || status_is_set(I2C_FLAG_NACKF)) {
-        int error = data_error();
-
-        abort_transfer();
-        return error;
-    }
-    if (I2C_Stop(BSP_I2C2, BSP_I2C2_TIMEOUT) != LL_OK) {
-        abort_transfer();
-        return BSP_I2C2_ERR_STOP_TIMEOUT;
-    }
+    if (result != LL_OK || status_is_set(I2C_FLAG_NACKF))
+        return fail_transfer(address, data_error());
+    if (I2C_Stop(BSP_I2C2, BSP_I2C2_TIMEOUT) != LL_OK)
+        return fail_transfer(address, BSP_I2C2_ERR_STOP_TIMEOUT);
     finish_transfer();
     return BSP_I2C2_OK;
 }
@@ -254,37 +300,21 @@ int bsp_i2c2_read_reg(uint8_t address, uint8_t reg, uint8_t* data, uint32_t leng
     if (result != BSP_I2C2_OK)
         return result;
     result = I2C_TransData(BSP_I2C2, &reg, 1U, BSP_I2C2_TIMEOUT);
-    if (result != LL_OK || status_is_set(I2C_FLAG_NACKF)) {
-        int error = data_error();
-
-        abort_transfer();
-        return error;
-    }
-    if (I2C_Restart(BSP_I2C2, BSP_I2C2_TIMEOUT) != LL_OK) {
-        int error =
-            status_is_set(I2C_FLAG_ARBITRATE_FAIL) ? BSP_I2C2_ERR_ARBITRATION_LOST : BSP_I2C2_ERR_RESTART_TIMEOUT;
-
-        abort_transfer();
-        return error;
-    }
+    if (result != LL_OK || status_is_set(I2C_FLAG_NACKF))
+        return fail_transfer(address, data_error());
+    if (I2C_Restart(BSP_I2C2, BSP_I2C2_TIMEOUT) != LL_OK)
+        return fail_transfer(address, status_is_set(I2C_FLAG_ARBITRATE_FAIL) ? BSP_I2C2_ERR_ARB_LOST_RESTART
+                                                                             : BSP_I2C2_ERR_RESTART_TIMEOUT);
     if (length == 1U)
         I2C_AckConfig(BSP_I2C2, I2C_NACK);
     result = I2C_TransAddr(BSP_I2C2, address, I2C_DIR_RX, BSP_I2C2_TIMEOUT);
-    if (result != LL_OK) {
-        int error = address_error(result, true);
-
-        abort_transfer();
-        return error;
-    }
+    if (result != LL_OK)
+        return fail_transfer(address, address_error(result, true));
     result = I2C_MasterReceiveDataAndStop(BSP_I2C2, data, length, BSP_I2C2_TIMEOUT);
     I2C_AckConfig(BSP_I2C2, I2C_ACK);
-    if (result != LL_OK) {
-        int error =
-            status_is_set(I2C_FLAG_ARBITRATE_FAIL) ? BSP_I2C2_ERR_ARBITRATION_LOST : BSP_I2C2_ERR_RX_STOP_TIMEOUT;
-
-        abort_transfer();
-        return error;
-    }
+    if (result != LL_OK)
+        return fail_transfer(address, status_is_set(I2C_FLAG_ARBITRATE_FAIL) ? BSP_I2C2_ERR_ARB_LOST_RX
+                                                                             : BSP_I2C2_ERR_RX_STOP_TIMEOUT);
     finish_transfer();
     return BSP_I2C2_OK;
 }

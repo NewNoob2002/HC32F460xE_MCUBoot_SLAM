@@ -176,8 +176,10 @@ bool bsp_low_power_init(void) {
         return false;
     gpio.u16PinDir = PIN_DIR_IN;
     gpio.u16PullUp = PIN_PU_ON;
+#if !defined(BSP_I2C2_V10_PINS)
     if (GPIO_Init(BUTTON_PORT, BUTTON_PIN, &gpio) != LL_OK)
         return false;
+#endif
 
     /* RM §5.4.3 requires the EIRQ digital filters to be off for Stop wake. */
     eirq.u32Filter = EXTINT_FILTER_OFF;
@@ -199,7 +201,10 @@ bool bsp_low_power_init(void) {
         NVIC_SetPriority(g_wake_irqs[i].enIRQn, DDL_IRQ_PRIO_DEFAULT);
     }
 
+#if !defined(BSP_I2C2_V10_PINS)
+    /* PA8 carries I2C2 SDA in the V1.0 test build; its edges must not wake or press the button. */
     GPIO_ExtIntCmd(BUTTON_PORT, BUTTON_PIN, ENABLE);
+#endif
     GPIO_ExtIntCmd(BSP_CHARGER_SIGNAL_PORT, BSP_CHARGER_PG_PIN, ENABLE);
     PWC_WKT_Cmd(DISABLE);
     PWC_WKT_ClearStatus();
@@ -251,7 +256,11 @@ bool bsp_low_power_xtal32_active(void) {
 }
 
 bool bsp_low_power_button_active(void) {
+#if defined(BSP_I2C2_V10_PINS)
+    return false;
+#else
     return g_ready && GPIO_ReadInputPins(BUTTON_PORT, BUTTON_PIN) == PIN_RESET;
+#endif
 }
 
 uint32_t bsp_low_power_last_sleep_ms(void) {

@@ -24,8 +24,9 @@ inline constexpr uint32_t BatteryPeriodMs = 1000U;
 inline constexpr unsigned BatteryCount = 2U;
 inline constexpr std::array<hal::BatterySlot, BatteryCount> BatterySlots{hal::BatterySlot::Default,
                                                                          hal::BatterySlot::Alternate};
-/** Without a pack the charger DC/DC only cycles into battery OVP, so it is suspended after this many absent ticks. */
-inline constexpr uint8_t ChargerSuspendAfterTicks = 3U;
+/** Without a pack the charger DC/DC only cycles into battery OVP, so it is suspended after this many absent ticks.
+ * Long enough that transient I2C read failures of a present pack never toggle the DC/DC; one good read resumes. */
+inline constexpr uint8_t ChargerSuspendAfterTicks = 10U;
 /** A pack in shutdown answers only after the charger drives its power path, so suspend is lifted periodically.
  * Window length is a first guess that HIL must confirm against a sleeping pack. */
 inline constexpr uint8_t ChargerWakeIntervalTicks = 60U;
@@ -35,9 +36,6 @@ enum class ChargerMode : uint8_t { Active, Suspended, WakeProbe };
 inline constexpr unsigned ChargedPackSlot = static_cast<unsigned>(hal::BatterySlot::Default);
 /** Hard 2S charge-voltage ceiling, independent of settings and pack requests. */
 inline constexpr uint16_t ChargeVoltageCeilingMv = 8400U;
-/** The charger input limit leaves headroom for the main board and source on the same input and for the charger's
- * current-limit tolerance. */
-inline constexpr unsigned SourceHeadroomPercent = 90U;
 
 struct PowerState {
     hal::Status bus_init_result = hal::Ok;
@@ -60,11 +58,12 @@ struct PowerState {
     uint16_t charge_target_ma = 0U;
     hal::Status source_status_result = hal::NotReady;
     hal::SourceContract source_contract{};
-    uint16_t source_limit_ma = 0U; // what the source allows
+    uint16_t source_limit_ma = 0U; // unused since HUSB238 is not read at runtime; kept for the debug frame
     uint16_t input_limit_ma = 0U;  // what was written to REG00H
     hal::Status charger_configuration_result = hal::NotReady;
     hal::ChargerConfiguration charger_configuration{};
     uint32_t bus_recoveries = 0U;
+    uint32_t bus_fault_trigger = 0U; // see bsp_i2c2_fault_trigger()
 };
 struct ChargerState {
     bool valid = false;
@@ -167,7 +166,11 @@ class PowerNode final : public ValueNode<PowerState> {
     SettingsState settings_{};
     void refreshDevices();
     void updateInputLimit();
+    bool config_written_ = false; // a control register was written this tick
     void updateChargerMode();
+    void logMode(ChargerMode previous) const;
+    /** True when the last read-back already holds the target, so no register needs writing. */
+    bool chargerHolds(bool suspend, bool charge, uint16_t voltage_mv, uint16_t current_ma) const;
     hal::Status applyChargeLimits();
 };
 class ChargerNode final : public ValueNode<ChargerState> {

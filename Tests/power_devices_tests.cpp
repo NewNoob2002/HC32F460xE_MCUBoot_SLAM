@@ -38,11 +38,11 @@ static void check(hal::Status alternate_result, hal::Status init_result) {
     assert(state.battery_alternate_probe_result == alternate_result);
     assert(state.source_probe_result == hal::BusBusy);
     assert(state.charger_probe_result == hal::Ok);
-    // A working bus also caps the MP2762A input limit at init: REG0FH and REG00H, each read plus read-back (no HUSB238 here,
-    // so 90% of the 500 mA USB default).
+    // A working bus writes the fixed input limit (setting default 1500 mA) at init: REG0FH and REG00H, each read plus
+    // read-back; the HUSB238 is not consulted.
     const unsigned charger_reads = init_result == hal::Ok ? 4U : 0U;
     if (init_result == hal::Ok)
-        assert(state.input_limit_ma == 450U && bus.mp_regs[0x00] == 9U && bus.mp_regs[0x0F] == 9U
+        assert(state.input_limit_ma == 1500U && bus.mp_regs[0x00] == 30U && bus.mp_regs[0x0F] == 30U
                && bus.mp_writes == 2U);
     if (alternate_result == hal::Ok) {
         assert(bus.reads == 4U + charger_reads && state.battery_alternate_identity.device_type == 0x4500U);
@@ -193,7 +193,7 @@ static void sourceLimit() {
         assert(contract.diagnostics.pd_status0 == 0U && contract.diagnostics.pd_status1 == 0x42U);
         assert(devices.readSource(nullptr) == hal::InvalidArgument);
     }
-    // The applied limit keeps 10% headroom below the source and never exceeds the setting.
+    // The input limit is the fixed setting: a PD contract, a source change or a failed HUSB238 read never moves it.
     DataBroker broker;
     Store store;
     dp::SettingsNode settings(store);
@@ -209,29 +209,32 @@ static void sourceLimit() {
     assert(sub.init(broker, "sub") == DataNode::RES_OK && dp::Power::subscribe(sub) == DataNode::RES_OK);
     dp::PowerState state{};
     assert(dp::Power::pull(sub, state) == DataNode::RES_OK);
-    assert(state.source_limit_ma == 1500U && state.input_limit_ma == 1350U && bus.mp_regs[0x00] == 27U);
-    assert(bus.mp_regs[0x0F] == 27U); // IIN_LIM2 matches, so the two-level limit cannot exceed it
-    // A source change (replug to a PC port without PD) is picked up on the next tick, even while no pack answers.
+    assert(state.source_limit_ma == 0U && state.input_limit_ma == 1500U && bus.mp_regs[0x00] == 30U);
+    assert(bus.mp_regs[0x0F] == 30U); // IIN_LIM2 matches, so the two-level limit cannot exceed it
     bus.sbs = true;
     bus.read_result = hal::AddressNack;
     bus.sbs_absent_address = hal::BQ40Z50::DefaultAddress;
     bus.sbs_fail_reg = 0x03;
     bus.husb_regs = {0x00U, 0x40U};
+    bus.husb_result = hal::AddressNack;
     (void)broker.handleTimers(dp::BatteryPeriodMs);
     assert(dp::Power::pull(sub, state) == DataNode::RES_OK);
-    assert(state.source_limit_ma == 500U && state.input_limit_ma == 450U && bus.mp_regs[0x00] == 9U);
-    // Read-back telemetry reflects the registers after control.
+    assert(state.source_limit_ma == 0U && state.input_limit_ma == 1500U && bus.mp_regs[0x00] == 30U);
+    // Steady state is read-only: a matching read-back writes nothing.
+    const unsigned writes = bus.mp_writes;
     bus.mp_regs[0x24] = 0xC0U; // junction code in bits 15:6
     bus.mp_regs[0x25] = 0x80U;
     (void)broker.handleTimers(2U * dp::BatteryPeriodMs);
     assert(dp::Power::pull(sub, state) == DataNode::RES_OK);
-    assert(state.charger_configuration_result == hal::Ok && state.charger_configuration.input_current_limit_code == 9U);
-    assert(state.charger_configuration.secondary_input_current_limit_code == 9U);
+    assert(bus.mp_writes == writes);
+    assert(state.charger_configuration_result == hal::Ok && state.charger_configuration.input_current_limit_code == 30U);
+    assert(state.charger_configuration.secondary_input_current_limit_code == 30U);
     assert(state.charger_configuration.junction_temperature_code == 0x80C0U);
-    bus.husb_result = hal::AddressNack;
+    // A register that lost its value (charger reset) is rewritten once.
+    bus.mp_regs[0x00] = 9U;
     (void)broker.handleTimers(3U * dp::BatteryPeriodMs);
     assert(dp::Power::pull(sub, state) == DataNode::RES_OK);
-    assert(state.source_limit_ma == 500U && state.input_limit_ma == 450U);
+    assert(bus.mp_regs[0x00] == 30U && bus.mp_writes == writes + 1U);
 }
 /* The charged pack's request, capped by the settings and the 8.4 V ceiling, is written before charging is enabled. */
 static void chargeLimits() {

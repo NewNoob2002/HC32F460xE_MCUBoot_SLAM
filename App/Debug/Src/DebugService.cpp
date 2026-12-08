@@ -211,6 +211,7 @@ std::size_t Service::snapshot(uint8_t* output, uint32_t now_ms) {
     u32(0x41U, reset_cause_);
     if (have_power) {
         u32(0x42U, power.bus_recoveries);
+        u32(0x43U, power.bus_fault_trigger);
         n += powerControlSnapshot(output + n, power);
     }
     return n;

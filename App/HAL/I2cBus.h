@@ -19,6 +19,10 @@ class I2cBus {
     virtual int lastRecoveryError() {
         return 0;
     }
+    /** Platform-packed START failure that last faulted the bus and the failure before it; 0 if none or unavailable. */
+    virtual uint32_t faultTrigger() {
+        return 0U;
+    }
 
   protected:
     ~I2cBus() = default;

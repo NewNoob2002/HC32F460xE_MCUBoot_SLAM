@@ -14,6 +14,7 @@ target_compile_definitions(hc32_project_options INTERFACE
     HC32F460
     USE_DDL_DRIVER
     $<$<CONFIG:Debug>:BSP_DEBUG=1>
+    $<$<BOOL:${BSP_I2C2_V10_PINS}>:BSP_I2C2_V10_PINS=1>
 )
 target_compile_options(hc32_project_options INTERFACE
     ${CPU_FLAGS}

@@ -13,6 +13,8 @@ class Hc32I2cBus final : public I2cBus {
     uint32_t recoveries() override;
     /** Return the BSP recovery result for diagnostics. */
     int lastRecoveryError() override;
+    /** Return bsp_i2c2_fault_trigger() for diagnostics. */
+    uint32_t faultTrigger() override;
 };
 } // namespace hal
 

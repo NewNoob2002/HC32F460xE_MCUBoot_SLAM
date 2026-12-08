@@ -168,4 +168,8 @@ uint32_t Hc32PowerDevices::recoveries() {
 int Hc32PowerDevices::lastRecoveryError() {
     return bus_.lastRecoveryError();
 }
+
+uint32_t Hc32PowerDevices::busFaultTrigger() {
+    return bus_.faultTrigger();
+}
 } // namespace hal

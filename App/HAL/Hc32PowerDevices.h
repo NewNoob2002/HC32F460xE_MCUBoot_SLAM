@@ -26,6 +26,7 @@ class Hc32PowerDevices final : public PowerDevices {
     uint32_t recoveries() override;
     /** Forward the underlying bus recovery result. */
     int lastRecoveryError() override;
+    uint32_t busFaultTrigger() override;
 
   private:
     I2cBus& bus_;
