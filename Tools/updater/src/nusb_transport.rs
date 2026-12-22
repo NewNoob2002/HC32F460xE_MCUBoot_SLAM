@@ -12,7 +12,14 @@ const OUT_ENDPOINT: u8 = 0x02;
 const IN_ENDPOINT: u8 = 0x81;
 const HEADER_SIZE: usize = 16;
 const MAX_RESPONSE_SIZE: usize = HEADER_SIZE + 512 + 4;
-const INTERFACE_DESCRIPTION: &str = "Vendor Bulk Firmware Update";
+/// Interface 0 strings: the current name first, then the generic name of earlier Boot and App builds.
+const INTERFACE_DESCRIPTIONS: [&str; 2] = [
+    "Slam-ChargerManager Firmware Update",
+    "Vendor Bulk Firmware Update",
+];
+/// Application interface 1 strings, current name first.
+const DEBUG_INTERFACE_DESCRIPTIONS: [&str; 2] =
+    ["Slam-ChargerManager Debug Monitor", "Vendor Bulk Debug"];
 
 #[derive(Clone)]
 pub struct UpdaterDevice {
@@ -62,6 +69,9 @@ pub struct NusbTransport {
     in_max_packet: usize,
     serial_number: Option<String>,
     mode: DeviceMode,
+    // Bytes of an IN frame whose transfer was cancelled by a receive timeout.
+    pending: Vec<u8>,
+    pending_length: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +104,61 @@ impl NusbTransport {
         Self::open_info(&device.info, device.mode)
     }
 
+    /// Opens Application debug interface 1 on the device with this unique USB serial.
+    pub fn open_debug(serial_number: &str) -> io::Result<Option<Self>> {
+        let devices: Vec<_> = Self::enumerate()?
+            .into_iter()
+            .filter(|device| {
+                device.mode == DeviceMode::Application && device.serial_number() == serial_number
+            })
+            .collect();
+        let Some(device) = devices.first() else {
+            return Ok(None);
+        };
+        if devices.len() != 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "multiple Application devices report the same serial number",
+            ));
+        }
+        if !device.info.interfaces().any(|interface| {
+            interface.interface_number() == 1
+                && interface.class() == 0xff
+                && interface.subclass() == 0
+                && interface.protocol() == 0
+                && interface
+                    .interface_string()
+                    .is_some_and(|string| DEBUG_INTERFACE_DESCRIPTIONS.contains(&string))
+        }) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Application does not expose the Debug Monitor interface 1",
+            ));
+        }
+        let opened = device.info.clone().open().wait()?;
+        let interface = opened.claim_interface(1).wait()?;
+        let out_endpoint = interface.endpoint::<Bulk, Out>(0x04)?;
+        let in_endpoint = interface.endpoint::<Bulk, In>(0x83)?;
+        let out_max_packet = out_endpoint.max_packet_size();
+        let in_max_packet = in_endpoint.max_packet_size();
+        if out_max_packet != 64 || in_max_packet != 64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Debug endpoints must have 64-byte max packets",
+            ));
+        }
+        Ok(Some(Self {
+            out_endpoint,
+            in_endpoint,
+            out_max_packet,
+            in_max_packet,
+            serial_number: Some(device.serial_number().to_owned()),
+            mode: DeviceMode::Application,
+            pending: Vec::new(),
+            pending_length: None,
+        }))
+    }
+
     pub fn open_unique_updater() -> io::Result<Option<Self>> {
         let devices = Self::enumerate()?;
         match devices.as_slice() {
@@ -108,6 +173,10 @@ impl NusbTransport {
 
     pub fn open_application(serial_number: &str) -> io::Result<Option<Self>> {
         Self::open_by_serial(serial_number, DeviceMode::Application)
+    }
+
+    pub fn open_recovery(serial_number: &str) -> io::Result<Option<Self>> {
+        Self::open_by_serial(serial_number, DeviceMode::BootRecovery)
     }
 
     pub fn open_unique_application() -> io::Result<Option<Self>> {
@@ -157,6 +226,8 @@ impl NusbTransport {
             in_max_packet,
             serial_number,
             mode,
+            pending: Vec::new(),
+            pending_length: None,
         })
     }
 
@@ -183,12 +254,22 @@ fn updater_mode(info: &DeviceInfo) -> Option<DeviceMode> {
                 && interface.class() == 0xff
                 && interface.subclass() == 0
                 && interface.protocol() == 0
-                && interface.interface_string() == Some(INTERFACE_DESCRIPTION)
+                && interface_string_matches(interface.interface_string())
         })
     {
         return None;
     }
     mode_for_product_id(info.product_id())
+}
+
+// nusb on Windows reports interface strings only for usbccgp composite
+// children; a single-interface WinUSB device always reports None. Other
+// platforms read the string descriptor, so a missing one is not ours.
+fn interface_string_matches(interface_string: Option<&str>) -> bool {
+    match interface_string {
+        Some(string) => INTERFACE_DESCRIPTIONS.contains(&string),
+        None => cfg!(windows),
+    }
 }
 
 impl Transport for NusbTransport {
@@ -223,35 +304,65 @@ impl Transport for NusbTransport {
     }
 
     fn receive(&mut self, timeout: Duration) -> io::Result<Vec<u8>> {
-        let mut response = Vec::with_capacity(MAX_RESPONSE_SIZE);
-        let mut expected_length = None;
         loop {
-            let remaining = expected_length
-                .map(|length| length - response.len())
+            let remaining = self
+                .pending_length
+                .map(|length| length - self.pending.len())
                 .unwrap_or(self.in_max_packet);
             let request_length = remaining.div_ceil(self.in_max_packet) * self.in_max_packet;
             let completion = self
                 .in_endpoint
                 .transfer_blocking(Buffer::new(request_length), timeout);
-            completion.status.map_err(transfer_error)?;
-            if append_chunk(
-                &mut response,
+            // A transfer cancelled by the timeout may already hold the first packets of a frame.
+            // Keep them so the next receive continues the same frame instead of starting mid-frame.
+            let appended = append_chunk(
+                &mut self.pending,
                 &completion.buffer[..completion.actual_len],
                 request_length,
-                &mut expected_length,
-            )? {
-                return Ok(response);
+                &mut self.pending_length,
+                completion.status.is_ok(),
+            );
+            let complete = match appended {
+                Ok(complete) => complete,
+                Err(error) => {
+                    self.discard_pending();
+                    return Err(error);
+                }
+            };
+            if complete {
+                self.pending_length = None;
+                return Ok(std::mem::take(&mut self.pending));
+            }
+            if let Err(error) = completion.status {
+                if !matches!(error, TransferError::Cancelled) {
+                    self.discard_pending();
+                }
+                return Err(transfer_error(error));
             }
         }
     }
 }
 
+impl NusbTransport {
+    fn discard_pending(&mut self) {
+        self.pending.clear();
+        self.pending_length = None;
+    }
+}
+
+/// Appends one IN transfer to the frame being assembled and returns whether the frame is complete.
+/// `finished` is false for a transfer cancelled on timeout: its short length is not an end of frame.
 fn append_chunk(
     response: &mut Vec<u8>,
     chunk: &[u8],
     requested: usize,
     expected_length: &mut Option<usize>,
+    finished: bool,
 ) -> io::Result<bool> {
+    // A ZLP that terminated the previous max-packet-multiple frame arrives before the next frame.
+    if chunk.is_empty() && (response.is_empty() || !finished) {
+        return Ok(false);
+    }
     if chunk.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -270,17 +381,18 @@ fn append_chunk(
         }
         *expected_length = Some(length);
     }
+    let ended = finished && chunk.len() < requested;
     if let Some(length) = *expected_length {
         if response.len() == length {
             return Ok(true);
         }
-        if response.len() > length || chunk.len() < requested {
+        if response.len() > length || ended {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 format!("USB response ended at {}/{} bytes", response.len(), length),
             ));
         }
-    } else if chunk.len() < requested {
+    } else if ended {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "USB response ended before the protocol header",
@@ -310,8 +422,29 @@ mod tests {
         frame[12..14].copy_from_slice(&64u16.to_le_bytes());
         let mut response = Vec::new();
         let mut expected = None;
-        assert!(!append_chunk(&mut response, &frame[..64], 64, &mut expected).unwrap());
-        assert!(append_chunk(&mut response, &frame[64..], 64, &mut expected).unwrap());
+        assert!(!append_chunk(&mut response, &frame[..64], 64, &mut expected, true).unwrap());
+        assert!(append_chunk(&mut response, &frame[64..], 64, &mut expected, true).unwrap());
+        assert_eq!(response, frame);
+    }
+
+    #[test]
+    fn skips_a_terminating_zlp_before_the_next_frame() {
+        let mut response = Vec::new();
+        let mut expected = None;
+        assert!(!append_chunk(&mut response, &[], 64, &mut expected, true).unwrap());
+        assert!(response.is_empty() && expected.is_none());
+    }
+
+    #[test]
+    fn keeps_a_frame_prefix_from_a_cancelled_transfer() {
+        let mut frame = vec![0u8; 84];
+        frame[12..14].copy_from_slice(&64u16.to_le_bytes());
+        let mut response = Vec::new();
+        let mut expected = None;
+        // Timeout after the first packet of a two-packet frame: not an error, not complete.
+        assert!(!append_chunk(&mut response, &frame[..64], 128, &mut expected, false).unwrap());
+        assert!(!append_chunk(&mut response, &[], 64, &mut expected, false).unwrap());
+        assert!(append_chunk(&mut response, &frame[64..], 64, &mut expected, true).unwrap());
         assert_eq!(response, frame);
     }
 
@@ -320,11 +453,23 @@ mod tests {
         let mut response = Vec::new();
         let mut expected = None;
         assert_eq!(
-            append_chunk(&mut response, &[0; 8], 64, &mut expected)
+            append_chunk(&mut response, &[0; 8], 64, &mut expected, true)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn accepts_a_missing_interface_string_only_on_windows() {
+        assert!(interface_string_matches(Some(
+            "Slam-ChargerManager Firmware Update"
+        )));
+        assert!(interface_string_matches(Some(
+            "Vendor Bulk Firmware Update"
+        )));
+        assert_eq!(interface_string_matches(None), cfg!(windows));
+        assert!(!interface_string_matches(Some("CDC Data")));
     }
 
     #[test]

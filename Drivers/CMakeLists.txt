@@ -15,12 +15,14 @@ add_library(hc32_ll STATIC
     ${HC32_LL_DIR}/src/hc32_ll_clk.c
     ${HC32_LL_DIR}/src/hc32_ll_efm.c
     ${HC32_LL_DIR}/src/hc32_ll_fcg.c
+    ${HC32_LL_DIR}/src/hc32_ll_fcm.c
     ${HC32_LL_DIR}/src/hc32_ll_gpio.c
     ${HC32_LL_DIR}/src/hc32_ll_i2c.c
     ${HC32_LL_DIR}/src/hc32_ll_interrupts.c
     ${HC32_LL_DIR}/src/hc32_ll_pwc.c
     ${HC32_LL_DIR}/src/hc32_ll_sram.c
     ${HC32_LL_DIR}/src/hc32_ll_usart.c
+    ${HC32_LL_DIR}/src/hc32_ll_trng.c
     ${HC32_LL_DIR}/src/hc32_ll_utility.c
     ${HC32_LL_DIR}/src/hc32_ll_usb.c
 )

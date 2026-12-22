@@ -5,12 +5,12 @@
 #include <string.h>
 
 #include "bsp_critical.h"
-#include "bsp_status_led.h"
+#include "bsp_image_info.h"
 #include "bsp_usb.h"
-#include "fw_update/boot_control_mcuboot.h"
+#include "fw_update/flashdb_product_config.h"
+#include "fw_update/image_control_mcuboot.h"
+#include "fw_update/image_storage_mcuboot.h"
 #include "fw_update/manager.h"
-#include "fw_update/product_config_flashdb.h"
-#include "fw_update/storage_mcuboot.h"
 #include "product_identity.h"
 #include "usbd_core.h"
 
@@ -28,7 +28,7 @@
     (USB_SERIAL_FALLBACK_BUFFER_SIZE > USB_SERIAL_CONFIG_BUFFER_SIZE ? USB_SERIAL_FALLBACK_BUFFER_SIZE                 \
                                                                      : USB_SERIAL_CONFIG_BUFFER_SIZE)
 #define USB_DEVICE_PID_OFFSET 10U
-#define MSOS_DESCRIPTOR_SET_TOTAL_LENGTH                                                                               \
+#define BOOT_MSOS_DESCRIPTOR_SET_TOTAL_LENGTH                                                                          \
     (WINUSB_DESCRIPTOR_SET_HEADER_SIZE + USB_MSOSV2_COMP_ID_FUNCTION_WINUSB_SINGLE_DESCRIPTOR_LEN)
 #define BOS_DESCRIPTOR_TOTAL_LENGTH (5U + USB_BOS_CAP_PLATFORM_WINUSB_DESCRIPTOR_LEN)
 
@@ -37,31 +37,80 @@
 #endif
 
 #if USB_FW_UPDATE_BOOT_RECOVERY
-#define UPDATE_USB_PID     HC32_PRODUCT_USB_BOOT_PID
-#define UPDATE_USB_PRODUCT HC32_PRODUCT_USB_BOOT_PRODUCT
+#include "boot_memory_map.h"
+#include "bootutil/image.h"
+#endif
+
+#ifndef HC32_ADMIN_AUTH_ENABLED
+#define HC32_ADMIN_AUTH_ENABLED 0
+#endif
+/* Administrator mode exists only in Boot recovery, where FACTORY_ERASE is executed. */
+#if HC32_ADMIN_AUTH_ENABLED && !USB_FW_UPDATE_BOOT_RECOVERY
+#error "HC32_ADMIN_AUTH_ENABLED requires USB_FW_UPDATE_BOOT_RECOVERY"
+#endif
+#if HC32_ADMIN_AUTH_ENABLED
+#include "bsp_trng.h"
+#include "fw_update/admin_ecdsa_auth.h"
+extern const uint8_t hc32_admin_public_key[FW_UPDATE_ADMIN_PUBLIC_KEY_SIZE];
+#endif
+
+#if USB_FW_UPDATE_BOOT_RECOVERY
+#define UPDATE_USB_PID                   HC32_PRODUCT_USB_BOOT_PID
+#define UPDATE_USB_PRODUCT               HC32_PRODUCT_USB_BOOT_PRODUCT
+#define MSOS_DESCRIPTOR_SET_TOTAL_LENGTH BOOT_MSOS_DESCRIPTOR_SET_TOTAL_LENGTH
+#define UPDATE_CONFIG_LENGTH             (9 + 9 + 7 + 7)
+#define UPDATE_INTERFACE_COUNT           1
 #else
 #define UPDATE_USB_PID     HC32_PRODUCT_USB_APPLICATION_PID
 #define UPDATE_USB_PRODUCT HC32_PRODUCT_USB_APPLICATION_PRODUCT
+#include "usb_debug_link.h"
+#define MSOS_DESCRIPTOR_SET_TOTAL_LENGTH (10 + 8 + 2 * USB_MSOSV2_COMP_ID_FUNCTION_WINUSB_MULTI_DESCRIPTOR_LEN)
+#define UPDATE_CONFIG_LENGTH             (9 + 2 * (9 + 7 + 7))
+#define UPDATE_INTERFACE_COUNT           2
 #endif
 
 static uint8_t device_descriptor[] = {
     USB_DEVICE_DESCRIPTOR_INIT(USB_2_1, 0x00, 0x00, 0x00, HC32_PRODUCT_USB_VID, UPDATE_USB_PID, 0x0001, 0x01)};
 
 static const uint8_t config_descriptor[] = {
-    USB_CONFIG_DESCRIPTOR_INIT(9 + 9 + 7 + 7, 1, 1, USB_CONFIG_BUS_POWERED, 100),
+    USB_CONFIG_DESCRIPTOR_INIT(UPDATE_CONFIG_LENGTH, UPDATE_INTERFACE_COUNT, 1, USB_CONFIG_BUS_POWERED, 100),
     USB_INTERFACE_DESCRIPTOR_INIT(0, 0, 2, 0xFF, 0x00, 0x00, 4),
     USB_ENDPOINT_DESCRIPTOR_INIT(UPDATE_IN_EP, USB_ENDPOINT_TYPE_BULK, UPDATE_MPS, 0),
     USB_ENDPOINT_DESCRIPTOR_INIT(UPDATE_OUT_EP, USB_ENDPOINT_TYPE_BULK, UPDATE_MPS, 0),
+#if !USB_FW_UPDATE_BOOT_RECOVERY
+    USB_INTERFACE_DESCRIPTOR_INIT(1, 0, 2, 0xFF, 0x00, 0x00, 5),
+    USB_ENDPOINT_DESCRIPTOR_INIT(USB_DEBUG_IN_EP, USB_ENDPOINT_TYPE_BULK, UPDATE_MPS, 0),
+    USB_ENDPOINT_DESCRIPTOR_INIT(USB_DEBUG_OUT_EP, USB_ENDPOINT_TYPE_BULK, UPDATE_MPS, 0),
+#endif
 };
 
+/* Interface strings name the composite children in Windows Device Manager; the host updater matches them. */
 static const char* string_descriptors[] = {
-    (const char[]){0x09, 0x04}, HC32_PRODUCT_USB_MANUFACTURER, UPDATE_USB_PRODUCT, NULL, "Vendor Bulk Firmware Update",
+    (const char[]){0x09, 0x04},
+    HC32_PRODUCT_USB_MANUFACTURER,
+    UPDATE_USB_PRODUCT,
+    NULL,
+    "Slam-ChargerManager Firmware Update",
+#if !USB_FW_UPDATE_BOOT_RECOVERY
+    "Slam-ChargerManager Debug Monitor",
+#endif
 };
 static char usb_serial[USB_SERIAL_BUFFER_SIZE];
 
 static const uint8_t msosv2_descriptor_set[] = {
     USB_MSOSV2_COMP_ID_SET_HEADER_DESCRIPTOR_INIT(MSOS_DESCRIPTOR_SET_TOTAL_LENGTH),
+#if USB_FW_UPDATE_BOOT_RECOVERY
     USB_MSOSV2_COMP_ID_FUNCTION_WINUSB_SINGLE_DESCRIPTOR_INIT(),
+#else
+    /* CherryUSB provides function subsets, but no configuration subset initializer. */
+    WBVAL(8),
+    WBVAL(WINUSB_SUBSET_HEADER_CONFIGURATION_TYPE),
+    0,
+    0,
+    WBVAL(MSOS_DESCRIPTOR_SET_TOTAL_LENGTH - 10),
+    USB_MSOSV2_COMP_ID_FUNCTION_WINUSB_MULTI_DESCRIPTOR_INIT(0),
+    USB_MSOSV2_COMP_ID_FUNCTION_WINUSB_MULTI_DESCRIPTOR_INIT(1),
+#endif
 };
 
 static const uint8_t bos_descriptor_bytes[] = {
@@ -69,8 +118,11 @@ static const uint8_t bos_descriptor_bytes[] = {
     USB_BOS_CAP_PLATFORM_WINUSB_DESCRIPTOR_INIT(WINUSB_VENDOR_CODE, MSOS_DESCRIPTOR_SET_TOTAL_LENGTH),
 };
 
+_Static_assert(sizeof(config_descriptor) == UPDATE_CONFIG_LENGTH, "USB configuration length mismatch");
 _Static_assert(sizeof(msosv2_descriptor_set) == MSOS_DESCRIPTOR_SET_TOTAL_LENGTH,
                "Microsoft OS 2.0 descriptor length mismatch");
+_Static_assert(sizeof(msosv2_descriptor_set) <= CONFIG_USBDEV_REQUEST_BUFFER_LEN,
+               "Microsoft OS 2.0 descriptor set exceeds EP0 buffer");
 _Static_assert(sizeof(bos_descriptor_bytes) == BOS_DESCRIPTOR_TOTAL_LENGTH, "BOS descriptor length mismatch");
 _Static_assert((sizeof(usb_serial) * 2U) <= CONFIG_USBDEV_REQUEST_BUFFER_LEN,
                "USB serial exceeds CherryUSB request buffer");
@@ -147,6 +199,9 @@ USB_MEM_ALIGNX static uint8_t tx_buffer[FW_PROTOCOL_MAX_FRAME_SIZE];
 static struct fw_update_storage storage;
 static struct fw_update_boot_control boot_control;
 static struct fw_update_product_config product_config;
+#if HC32_ADMIN_AUTH_ENABLED
+static struct fw_update_admin_auth admin_auth;
+#endif
 static struct fw_update_manager manager;
 static volatile uint32_t rx_length;
 static volatile uint32_t tx_complete_length;
@@ -156,22 +211,29 @@ static volatile uint8_t configure_pending;
 static volatile uint8_t is_configured;
 static volatile uint8_t disconnected;
 static uint8_t tx_active;
+static uint32_t rx_offset;
+static uint32_t rx_size;
 
 volatile uint32_t g_usb_fw_update_errors;
 volatile int g_usb_fw_update_last_result;
 
-static void update_status_led(uint32_t now_ms) {
-    enum bsp_status_led_mode mode =
-        USB_FW_UPDATE_BOOT_RECOVERY != 0 ? BSP_STATUS_LED_MODE_RECOVERY : BSP_STATUS_LED_MODE_APP_UPDATER;
-    const enum fw_update_manager_state state = fw_update_manager_get_state(&manager);
-    if (state == FW_UPDATE_MANAGER_STATE_PREPARING || state == FW_UPDATE_MANAGER_STATE_RECEIVING
-        || state == FW_UPDATE_MANAGER_STATE_VERIFYING || state == FW_UPDATE_MANAGER_STATE_READY_TO_COMMIT
-        || state == FW_UPDATE_MANAGER_STATE_COMMITTING || state == FW_UPDATE_MANAGER_STATE_COMPLETED)
-        mode = BSP_STATUS_LED_MODE_UPDATE;
-    else if (state == FW_UPDATE_MANAGER_STATE_ABORTED || state == FW_UPDATE_MANAGER_STATE_ERROR)
-        mode = BSP_STATUS_LED_MODE_ERROR;
-    bsp_status_led_set_mode(mode);
-    bsp_status_led_poll(now_ms);
+enum usb_fw_update_activity usb_fw_update_activity_from_manager_state(int manager_state) {
+    switch (manager_state) {
+        case FW_UPDATE_MANAGER_STATE_PREPARING:
+        case FW_UPDATE_MANAGER_STATE_RECEIVING:
+        case FW_UPDATE_MANAGER_STATE_VERIFYING:
+        case FW_UPDATE_MANAGER_STATE_READY_TO_COMMIT:
+        case FW_UPDATE_MANAGER_STATE_COMMITTING:
+        case FW_UPDATE_MANAGER_STATE_COMPLETED:
+            return USB_FW_UPDATE_ACTIVITY_ACTIVE;
+        case FW_UPDATE_MANAGER_STATE_ABORTED:
+        case FW_UPDATE_MANAGER_STATE_ERROR:
+            return USB_FW_UPDATE_ACTIVITY_ERROR;
+        case FW_UPDATE_MANAGER_STATE_IDLE:
+        case FW_UPDATE_MANAGER_STATE_NEGOTIATING:
+        default:
+            return USB_FW_UPDATE_ACTIVITY_IDLE;
+    }
 }
 
 static void update_out(uint8_t busid, uint8_t ep, uint32_t nbytes) {
@@ -202,10 +264,15 @@ static struct usbd_interface vendor_interface;
 
 static void usb_event(uint8_t busid, uint8_t event) {
     (void)busid;
+#if !USB_FW_UPDATE_BOOT_RECOVERY
+    usb_debug_link_event(event);
+#endif
     if (event == USBD_EVENT_CONFIGURED) {
         is_configured = 1U;
         configure_pending = 1U;
-    } else if (event == USBD_EVENT_DISCONNECTED) {
+    } else if (event == USBD_EVENT_RESET || event == USBD_EVENT_DISCONNECTED) {
+        /* VBUS sensing is disabled, so bus reset is the only link-loss signal. Reset flushes the TX FIFO and a
+         * queued IN transfer never completes. */
         is_configured = 0U;
         disconnected = 1U;
     }
@@ -228,12 +295,94 @@ static int start_manager_tx(void) {
     return 0;
 }
 
-static void recover_transport(void) {
-    ++g_usb_fw_update_errors;
+static void restart_transport(void) {
     g_usb_fw_update_last_result = fw_update_manager_notify_disconnect(&manager);
     tx_active = 0U;
+    rx_offset = 0U;
+    rx_size = 0U;
     if (is_configured != 0U && arm_receive() != 0)
         ++g_usb_fw_update_errors;
+}
+
+static void recover_transport(void) {
+    ++g_usb_fw_update_errors;
+    restart_transport();
+}
+
+/* Feed retained OUT bytes until a response is queued or the buffer is drained. Bytes after a complete frame stay in
+ * rx_buffer while the response is sent; OUT is re-armed only once nothing is retained and TX is idle. */
+static void process_rx(uint32_t now_ms) {
+    while (rx_offset < rx_size && tx_active == 0U) {
+        const size_t remaining = (size_t)(rx_size - rx_offset);
+        size_t consumed = 0U;
+        g_usb_fw_update_last_result =
+            fw_update_manager_feed(&manager, &rx_buffer[rx_offset], remaining, now_ms, &consumed);
+        if (consumed > remaining) {
+            recover_transport();
+            return;
+        }
+        rx_offset += (uint32_t)consumed;
+        if (g_usb_fw_update_last_result == FW_UPDATE_MANAGER_RESPONSE_READY) {
+            if (start_manager_tx() != 0) {
+                recover_transport();
+                return;
+            }
+        } else if (g_usb_fw_update_last_result == FW_UPDATE_MANAGER_ERR_PROTOCOL) {
+            /* The Manager counts bad frames and ends the session at its limit; keep the transport alive so a
+             * retransmission can still be answered from the duplicate cache. */
+            ++g_usb_fw_update_errors;
+            if (consumed == 0U)
+                rx_offset = rx_size;
+        } else if (g_usb_fw_update_last_result != FW_UPDATE_MANAGER_NEED_MORE || consumed == 0U) {
+            recover_transport();
+            return;
+        }
+    }
+    if (tx_active == 0U) {
+        rx_offset = 0U;
+        rx_size = 0U;
+        if (arm_receive() != 0)
+            recover_transport();
+    }
+}
+
+#if USB_FW_UPDATE_BOOT_RECOVERY
+/* Boot reports the Primary header version so the host can show what is installed. It is informational only: the
+ * image is not validated here, and 0.0.0 means the slot holds no MCUboot header (for example after factory erase). */
+static struct fw_update_version application_version(void) {
+    struct image_header header;
+    memcpy(&header, (const void*)PRIMARY_SLOT_BASE, sizeof(header));
+    if (header.ih_magic != IMAGE_MAGIC)
+        return (struct fw_update_version){0};
+    return (struct fw_update_version){
+        .major = header.ih_ver.iv_major,
+        .minor = header.ih_ver.iv_minor,
+        .revision = header.ih_ver.iv_revision,
+        .build = header.ih_ver.iv_build_num,
+    };
+}
+#else
+static struct fw_update_version application_version(void) {
+    return (struct fw_update_version){
+        .major = APP_VERSION_MAJOR,
+        .minor = APP_VERSION_MINOR,
+        .revision = APP_VERSION_REVISION,
+        .build = APP_VERSION_BUILD,
+    };
+}
+#endif
+
+/* Both Boot and Application read the record at its fixed Flash address; a Boot without one reports 0.0.0. */
+static struct fw_update_version bootloader_version(void) {
+    struct bsp_image_info info;
+    if (!bsp_image_info_read(&info))
+        return (struct fw_update_version){0};
+    return (struct fw_update_version){
+        .major = info.major,
+        .minor = info.minor,
+        .revision = info.revision,
+        .build = info.build,
+    };
 }
 
 int usb_fw_update_init(void) {
@@ -244,8 +393,8 @@ int usb_fw_update_init(void) {
         .application_pid = HC32_PRODUCT_USB_APPLICATION_PID,
     };
     struct fw_update_product_config_state product_config_state;
-    fw_update_storage_mcuboot_init(&storage);
-    if (fw_update_product_config_flashdb_init(&product_config, &default_identity) != FW_UPDATE_OK)
+    fw_update_image_storage_mcuboot_init(&storage);
+    if (fw_update_flashdb_product_config_init(&product_config, &default_identity) != FW_UPDATE_OK)
         return -1;
     if (fw_update_product_config_get(&product_config, &product_config_state) != FW_UPDATE_OK)
         return -1;
@@ -255,23 +404,30 @@ int usb_fw_update_init(void) {
     device_descriptor[USB_DEVICE_PID_OFFSET] = (uint8_t)product_config_state.identity.application_pid;
     device_descriptor[USB_DEVICE_PID_OFFSET + 1U] = (uint8_t)(product_config_state.identity.application_pid >> 8U);
 #endif
-    fw_update_boot_control_mcuboot_init(&boot_control, &product_config);
+    fw_update_image_control_mcuboot_init(&boot_control, &product_config);
+#if HC32_ADMIN_AUTH_ENABLED
+    /* Without entropy or with an invalid key, recovery still works but never advertises administrator mode. */
+    const struct fw_update_admin_auth* admin =
+        bsp_trng_init()
+                && fw_update_admin_ecdsa_auth_init(&admin_auth, hc32_admin_public_key, bsp_trng_read) == FW_UPDATE_OK
+            ? &admin_auth
+            : NULL;
+#else
+    const struct fw_update_admin_auth* admin = NULL;
+#endif
     const struct fw_update_manager_config config = {
         .storage = &storage,
         .boot_control = &boot_control,
         .product_config = &product_config,
+        .admin_auth = admin,
         .product_config_writable = USB_FW_UPDATE_BOOT_RECOVERY != 0 ? 1U : 0U,
+        /* Images are received only by Boot recovery; the Application can only REBOOT into it. */
+        .image_install_disabled = USB_FW_UPDATE_BOOT_RECOVERY != 0 ? 0U : 1U,
         .usb_boot_pid = HC32_PRODUCT_USB_BOOT_PID,
         .usb_application_pid_min = HC32_PRODUCT_USB_APPLICATION_PID_MIN,
         .usb_application_pid_max = HC32_PRODUCT_USB_APPLICATION_PID_MAX,
-        .application_version =
-            {
-                .major = APP_VERSION_MAJOR,
-                .minor = APP_VERSION_MINOR,
-                .revision = APP_VERSION_REVISION,
-                .build = APP_VERSION_BUILD,
-            },
-        .bootloader_version = {.major = 1U, .minor = 0U, .revision = 0U, .build = 0U},
+        .application_version = application_version(),
+        .bootloader_version = bootloader_version(),
         .session_timeout_ms = 5000U,
     };
     int result = fw_update_manager_init(&manager, &config);
@@ -282,6 +438,9 @@ int usb_fw_update_init(void) {
     usbd_add_interface(UPDATE_BUS_ID, &vendor_interface);
     usbd_add_endpoint(UPDATE_BUS_ID, &out_endpoint);
     usbd_add_endpoint(UPDATE_BUS_ID, &in_endpoint);
+#if !USB_FW_UPDATE_BOOT_RECOVERY
+    usb_debug_link_register();
+#endif
     return usbd_initialize(UPDATE_BUS_ID, bsp_usb_device_base(), usb_event);
 }
 
@@ -313,16 +472,14 @@ enum usb_fw_update_action usb_fw_update_poll(uint32_t now_ms) {
     }
     bsp_exit_critical(irq_state);
 
-    if (was_disconnected != 0U) {
-        g_usb_fw_update_last_result = fw_update_manager_notify_disconnect(&manager);
-        tx_active = 0U;
+    if (was_disconnected != 0U || was_configured != 0U) {
+        /* SET_CONFIGURATION reopens both endpoints, so any queued transfer and event captured with it is stale. */
         have_rx = 0U;
         have_tx_complete = 0U;
+        restart_transport();
     }
-    if (was_configured != 0U && tx_active == 0U && arm_receive() != 0)
-        recover_transport();
 
-    if (have_tx_complete != 0U) {
+    if (have_tx_complete != 0U && tx_active != 0U) {
         tx_active = 0U;
         g_usb_fw_update_last_result = fw_update_manager_consume_tx(&manager, sent);
         if (g_usb_fw_update_last_result != FW_UPDATE_MANAGER_OK) {
@@ -338,35 +495,54 @@ enum usb_fw_update_action usb_fw_update_poll(uint32_t now_ms) {
                     recover_transport();
             } else {
                 g_usb_fw_update_last_result = fw_update_manager_notify_tx_idle(&manager);
-                if (g_usb_fw_update_last_result != FW_UPDATE_MANAGER_OK || arm_receive() != 0)
+                if (g_usb_fw_update_last_result != FW_UPDATE_MANAGER_OK)
                     recover_transport();
+                else
+                    process_rx(now_ms);
             }
         }
     }
 
     if (have_rx != 0U) {
-        if (received == 0U) {
-            if (arm_receive() != 0)
-                recover_transport();
-        } else if (received > sizeof(rx_buffer) || tx_active != 0U) {
+        if (received > sizeof(rx_buffer) || tx_active != 0U || rx_offset != rx_size) {
             recover_transport();
         } else {
-            size_t consumed = 0U;
-            g_usb_fw_update_last_result = fw_update_manager_feed(&manager, rx_buffer, received, now_ms, &consumed);
-            if (g_usb_fw_update_last_result == FW_UPDATE_MANAGER_RESPONSE_READY && consumed == received) {
-                if (start_manager_tx() != 0)
-                    recover_transport();
-            } else if (g_usb_fw_update_last_result == FW_UPDATE_MANAGER_NEED_MORE && consumed == received) {
-                if (arm_receive() != 0)
-                    recover_transport();
-            } else {
-                recover_transport();
-            }
+            rx_offset = 0U;
+            rx_size = received;
+            process_rx(now_ms);
         }
     }
 
     g_usb_fw_update_last_result = fw_update_manager_poll(&manager, now_ms);
-    update_status_led(now_ms);
-    return fw_update_manager_take_action(&manager) == FW_UPDATE_MANAGER_ACTION_RESET ? USB_FW_UPDATE_ACTION_RESET
-                                                                                     : USB_FW_UPDATE_ACTION_NONE;
+    switch (fw_update_manager_take_action(&manager)) {
+        case FW_UPDATE_MANAGER_ACTION_RESET:
+            return USB_FW_UPDATE_ACTION_RESET;
+        case FW_UPDATE_MANAGER_ACTION_RESET_TO_RECOVERY:
+            return USB_FW_UPDATE_ACTION_RESET_TO_RECOVERY;
+        case FW_UPDATE_MANAGER_ACTION_ERASE_AND_RESET:
+            return USB_FW_UPDATE_BOOT_RECOVERY != 0 ? USB_FW_UPDATE_ACTION_ERASE_AND_RESET : USB_FW_UPDATE_ACTION_RESET;
+        default:
+            return USB_FW_UPDATE_ACTION_NONE;
+    }
+}
+
+void usb_fw_update_get_status(struct usb_fw_update_status* status) {
+    bsp_irq_state_t irq_state;
+    int manager_state;
+
+    if (status == NULL)
+        return;
+
+    manager_state = (int)fw_update_manager_get_state(&manager);
+    status->manager_state = manager_state;
+    status->activity = usb_fw_update_activity_from_manager_state(manager_state);
+    irq_state = bsp_enter_critical();
+    status->errors = g_usb_fw_update_errors;
+    status->last_result = g_usb_fw_update_last_result;
+    status->configured = is_configured;
+    bsp_exit_critical(irq_state);
+}
+
+const char* usb_fw_update_serial(void) {
+    return usb_serial;
 }

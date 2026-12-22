@@ -62,6 +62,14 @@ SECTIONS
     ASSERT(ADDR(.icg_sec) == 0x00000400, "ICG must start at 0x400")
     ASSERT(SIZEOF(.icg_sec) == 0x20, "ICG must contain exactly eight 32-bit words")
 
+    /* Fixed Boot identity record read by the Application (bsp_image_info.h). */
+    .boot_info 0x00000420 :
+    {
+        KEEP(*(.boot_info))
+    } >FLASH
+    ASSERT(ADDR(.boot_info) == 0x00000420, "boot info must follow the ICG at 0x420")
+    ASSERT(SIZEOF(.boot_info) == 16, "boot info must be one 16-byte record")
+
     .text :
     {
         . = ALIGN(4);
@@ -130,6 +138,15 @@ SECTIONS
 
     __etext = ALIGN(4);
 
+    /* SEGGER RTT initializes its control block at runtime. Without this rule the orphan section gets a Flash load
+     * image after .data that no region check covers. */
+    .rtt_cb (NOLOAD) :
+    {
+        . = ALIGN(8);
+        KEEP(*(.rtt_cb))
+        . = ALIGN(8);
+    } >RAM
+
     .otp_data :
     {
         . = ALIGN(4);
@@ -175,6 +192,9 @@ SECTIONS
         __data_end_ret_ram__ = .;
     } >RET_RAM
 
+    /* .data and .ret_ram_data are loaded from Flash through AT(); keep their load images inside the region. */
+    ASSERT(__etext_ret_ram + SIZEOF(.ret_ram_data) <= ORIGIN(FLASH) + LENGTH(FLASH), "Flash load image overflows region FLASH")
+
     .bss (NOLOAD):
     {
         . = ALIGN(4);
@@ -200,6 +220,16 @@ SECTIONS
         . = ALIGN(4);
         __bss_end_ret_ram__ = .;
     } >RET_RAM
+
+    /* Application -> Boot reset request (bsp_recovery_request.c). The address is identical in Boot and App, and NOLOAD
+     * keeps startup code from copying or zeroing it. */
+    .boot_request (ORIGIN(RET_RAM) + LENGTH(RET_RAM) - 16) (NOLOAD) :
+    {
+        KEEP(*(.boot_request))
+    } >RET_RAM
+    ASSERT(ADDR(.boot_request) == 0x200F0FF0, "boot request must stay at the shared retention-SRAM address")
+    ASSERT(SIZEOF(.boot_request) <= 16, "boot request exceeds its reserved retention-SRAM slot")
+    ASSERT(__bss_end_ret_ram__ <= ADDR(.boot_request), "retention SRAM overlaps the boot request")
 
     .heap_stack (COPY) :
     {

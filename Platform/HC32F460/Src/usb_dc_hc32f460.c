@@ -97,7 +97,7 @@ static int usb_low_level_init(void) {
 }
 
 static USB_DEV_EP* usb_ep(uint8_t address) {
-    uint8_t index = USB_EP_GET_IDX(address);
+    uint8_t index = (uint8_t)USB_EP_GET_IDX(address);
 
     if (index >= USB_MAX_EP_NUM) {
         return NULL;
@@ -108,7 +108,7 @@ static USB_DEV_EP* usb_ep(uint8_t address) {
 static void usb_open_ep(uint8_t address, uint16_t mps, uint8_t type) {
     USB_DEV_EP* ep = usb_ep(address);
 
-    ep->epidx = USB_EP_GET_IDX(address);
+    ep->epidx = (uint8_t)USB_EP_GET_IDX(address);
     ep->ep_dir = USB_EP_DIR_IS_IN(address) ? 1U : 0U;
     ep->maxpacket = mps;
     ep->trans_type = type;
@@ -121,7 +121,7 @@ static void usb_start_write(uint8_t address, const uint8_t* data, uint32_t lengt
     USB_DEV_EP* ep = usb_ep(address);
 
     ep->ep_dir = 1U;
-    ep->epidx = USB_EP_GET_IDX(address);
+    ep->epidx = (uint8_t)USB_EP_GET_IDX(address);
     ep->xfer_buff = (uint8_t*)data;
     ep->xfer_count = 0UL;
     ep->xfer_len = length;
@@ -136,7 +136,7 @@ static void usb_start_read(uint8_t address, uint8_t* data, uint32_t length) {
     USB_DEV_EP* ep = usb_ep(address);
 
     ep->ep_dir = 0U;
-    ep->epidx = USB_EP_GET_IDX(address);
+    ep->epidx = (uint8_t)USB_EP_GET_IDX(address);
     ep->xfer_buff = data;
     ep->xfer_count = 0UL;
     ep->xfer_len = length;
@@ -251,9 +251,30 @@ static void usb_handle_out_ep(void) {
     }
 }
 
+/* A bus reset does not always clear EPENA on a non-control IN endpoint (observed on HC32F460 USBFS with libusb
+ * port reset while a response packet was queued). Flushing its FIFO alone leaves PKTCNT pointing at a packet that no
+ * longer exists, so the next transfer sends corrupted data. Disable the endpoint before the FIFO flush, as the
+ * DWC2-style programming sequence and hc32_ll_usb usb_devepdis() do. */
+static void usb_disable_in_endpoints(void) {
+    for (uint8_t i = 1U; i < g_usb.basic.dev_epnum; ++i) {
+        if (READ_REG32_BIT(g_usb.regs.INEP_REGS[i]->DIEPCTL, USBFS_DIEPCTL_EPENA) != 0UL) {
+            SET_REG32_BIT(g_usb.regs.INEP_REGS[i]->DIEPCTL, USBFS_DIEPCTL_SNAK | USBFS_DIEPCTL_EPDIS);
+            for (uint32_t spin = 0UL; spin < 20000UL; ++spin) {
+                if (READ_REG32_BIT(g_usb.regs.INEP_REGS[i]->DIEPINT, USBFS_DIEPINT_EPDISD) != 0UL) {
+                    break;
+                }
+            }
+        }
+        WRITE_REG32(g_usb.regs.INEP_REGS[i]->DIEPTSIZ, 0UL);
+        g_usb.in_ep[i].xfer_len = 0UL;
+        g_usb.in_ep[i].xfer_count = 0UL;
+    }
+}
+
 static void usb_handle_reset(void) {
     CLR_REG32_BIT(g_usb.regs.DREGS->DCTL, USBFS_DCTL_RWUSIG);
     WRITE_REG32(g_usb.regs.DREGS->DIEPEMPMSK, 0UL);
+    usb_disable_in_endpoints();
     usb_txfifoflush(&g_usb.regs, 0x10UL);
     usb_rxfifoflush(&g_usb.regs);
     for (uint8_t i = 0U; i < g_usb.basic.dev_epnum; ++i) {
@@ -322,6 +343,9 @@ int usb_dc_init(uint8_t busid) {
     usb_setregaddr(&g_usb.regs, &port, &g_usb.basic);
     usb_gintdis(&g_usb.regs);
     usb_initusbcore(&g_usb.regs, &g_usb.basic);
+#if BSP_USB_VBUS_SENSE_ENABLE == 0U
+    SET_REG32_BIT(g_usb.regs.GREGS->GVBUSCFG, USBFS_GVBUSCFG_VBUSOVEN | USBFS_GVBUSCFG_VBUSVAL);
+#endif
     usb_modeset(&g_usb.regs, DEVICE_MODE);
     usb_devmodeinit(&g_usb.regs, &g_usb.basic);
     g_hc32_usb_init_stage = 0x300U;
@@ -379,7 +403,7 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor* descriptor
     if ((busid != HC32_USB_BUS_ID) || (descriptor == NULL)) {
         return -1;
     }
-    index = USB_EP_GET_IDX(descriptor->bEndpointAddress);
+    index = (uint8_t)USB_EP_GET_IDX(descriptor->bEndpointAddress);
     if (index >= USB_MAX_EP_NUM) {
         return -1;
     }
