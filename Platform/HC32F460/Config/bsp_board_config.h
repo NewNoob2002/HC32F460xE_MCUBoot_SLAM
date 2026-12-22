@@ -15,13 +15,15 @@ _Static_assert(BOOT_EXTERNAL_WATCHDOG_INTERVAL_MS < BOOT_EXTERNAL_WATCHDOG_DEADL
                "watchdog feed must precede the TPL5010 deadline");
 _Static_assert(BOOT_EXTERNAL_WATCHDOG_IDLE_LEVEL != BOOT_EXTERNAL_WATCHDOG_ACTIVE_LEVEL, "watchdog levels must differ");
 #if !defined(BOOT_HOST_TEST)
-#define CONFIG_PERIPH_WE (LL_PERIPH_GPIO | LL_PERIPH_EFM | LL_PERIPH_FCG | LL_PERIPH_PWC_CLK_RMU | LL_PERIPH_SRAM)
-#define CONFIG_PERIPH_WP CONFIG_PERIPH_WE
-#define BSP_XTAL_PORT    GPIO_PORT_H
-#define BSP_XTAL_PINS    (GPIO_PIN_00 | GPIO_PIN_01)
+/* clang-format off */
+#define CONFIG_PERIPH_WE            (LL_PERIPH_GPIO | LL_PERIPH_EFM | LL_PERIPH_FCG | LL_PERIPH_PWC_CLK_RMU | LL_PERIPH_SRAM)
+#define CONFIG_PERIPH_WP            CONFIG_PERIPH_WE
+#define BSP_XTAL_PORT               GPIO_PORT_H
+#define BSP_XTAL_PINS               (GPIO_PIN_00 | GPIO_PIN_01)
 /* V1.1 Y2: PC14 is XTAL32_OUT and PC15 is XTAL32_IN. */
-#define BSP_XTAL32_PORT  GPIO_PORT_C
-#define BSP_XTAL32_PINS  (GPIO_PIN_14 | GPIO_PIN_15)
+#define BSP_XTAL32_PORT             GPIO_PORT_C
+#define BSP_XTAL32_PINS             (GPIO_PIN_14 | GPIO_PIN_15)
+/* clang-format on */
 #define BOOT_EXTERNAL_WATCHDOG_PORT GPIO_PORT_A
 #define BOOT_EXTERNAL_WATCHDOG_PIN  GPIO_PIN_06
 /* SLAMRTK Charge Board V1.1: common-anode red/blue LEDs, active low, no green channel. */

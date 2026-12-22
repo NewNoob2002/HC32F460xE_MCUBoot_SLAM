@@ -49,9 +49,10 @@ Status BQ40Z50::readWord(uint8_t command, uint16_t* value) {
 
 Status BQ40Z50::readStatus(BqStatus* status) {
     // Smart Battery Data Specification 1.1 command codes, all SMBus read-word.
+    using Member = uint16_t BqStatus::*;
     struct Field {
         uint8_t command;
-        uint16_t BqStatus::* member;
+        Member member;
     };
     static constexpr Field fields[] = {
         {0x03U, &BqStatus::battery_mode},        {0x09U, &BqStatus::voltage_mv},
