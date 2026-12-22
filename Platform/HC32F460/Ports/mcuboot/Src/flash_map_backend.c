@@ -80,7 +80,7 @@ uint8_t flash_area_erased_val(const struct flash_area* area) {
 }
 
 int flash_area_get_sectors(int area_id, uint32_t* count, struct flash_sector* sectors) {
-    const struct flash_area* area = area_id < 0 || area_id > UINT8_MAX ? NULL : find_area((uint8_t)area_id);
+    const struct flash_area* area = area_id < 0 || area_id > (int)UINT8_MAX ? NULL : find_area((uint8_t)area_id);
     if (area == NULL || count == NULL || sectors == NULL)
         return -1;
 

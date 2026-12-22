@@ -21,18 +21,18 @@ def owned(path):
     return relative.startswith(OWNED) and not relative.startswith(VENDORED)
 
 
-def gcc_system_paths(arguments):
+def gcc_system_paths(arguments, language):
     machine = [flag for flag in arguments[1:]
                if flag.startswith(("-mcpu=", "-march=", "-mfpu=", "-mfloat-abi=", "--sysroot="))
                or flag in {"-mthumb", "-marm"}]
-    result = subprocess.run([arguments[0], *machine, "-E", "-x", "c++", "-v", "-"], input="", text=True,
+    result = subprocess.run([arguments[0], *machine, "-E", "-x", language, "-v", "-"], input="", text=True,
                             capture_output=True, check=True, env={**os.environ, "LC_ALL": "C"})
     lines = result.stderr.splitlines()
     start = lines.index("#include <...> search starts here:") + 1
     end = lines.index("End of search list.", start)
     paths = [line.strip() for line in lines[start:end] if Path(line.strip()).is_dir()]
     if not paths:
-        raise RuntimeError("GCC did not report any C++ system include paths")
+        raise RuntimeError(f"GCC did not report any {language} system include paths")
     return paths
 
 
@@ -60,12 +60,14 @@ def main():
         if not group:
             continue
         command = ["clang-tidy", *map(str, group), "-p", str(build), "--quiet"]
-        if extension == ".cpp":
-            entry = sources[group[0]]
-            arguments = entry.get("arguments") or shlex.split(entry["command"])
-            # clang-tidy does not discover the cross-GCC C++ headers itself.
-            for directory in gcc_system_paths(arguments):
-                command += ["--extra-arg=-isystem", "--extra-arg=" + directory]
+        entry = sources[group[0]]
+        arguments = entry.get("arguments") or shlex.split(entry["command"])
+        language = "c" if extension == ".c" else "c++"
+        # clang-tidy does not discover the cross-GCC system headers itself. Use -idirafter for C so Clang's own
+        # builtin headers (e.g. arm_acle.h) win over GCC's compiler-internal include directory.
+        flag = "-idirafter" if extension == ".c" else "-isystem"
+        for directory in gcc_system_paths(arguments, language):
+            command += [f"--extra-arg={flag}", "--extra-arg=" + directory]
         print(f"clang-tidy: {len(group)} owned {extension} sources", flush=True)
         subprocess.run(command, check=True)
     print(f"Firmware quality gates passed ({len(files)} formatted files)")
