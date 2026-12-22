@@ -5,23 +5,23 @@
 #include <stdint.h>
 
 /* HC32F460 datasheet Rev1.61, Table 3-35. Use minimum LRC for worst-case timing bounds. */
-#define LRC_MIN_HZ            27853UL
-#define STOP_TIMER_NOMINAL_HZ 32768UL
-#define XTAL32_TOLERANCE_PCT  1UL
-#define XTAL32_MIN_HZ         (STOP_TIMER_NOMINAL_HZ * (100UL - XTAL32_TOLERANCE_PCT) / 100UL)
-#define XTAL32_FCM_REF_DIV    128UL
-#define XTAL32_MAX_SLEEP_MS   55400UL
-#define STOP_TMR0_DIV         64UL
-#define STOP_WKTM_MAX_COUNT   4095UL
+#define LRC_MIN_HZ            UINT32_C(27853)
+#define STOP_TIMER_NOMINAL_HZ UINT32_C(32768)
+#define XTAL32_TOLERANCE_PCT  UINT32_C(1)
+#define XTAL32_MIN_HZ         (STOP_TIMER_NOMINAL_HZ * (UINT32_C(100) - XTAL32_TOLERANCE_PCT) / UINT32_C(100))
+#define XTAL32_FCM_REF_DIV    UINT32_C(128)
+#define XTAL32_MAX_SLEEP_MS   UINT32_C(55400)
+#define STOP_TMR0_DIV         UINT32_C(64)
+#define STOP_WKTM_MAX_COUNT   UINT32_C(4095)
 
 /** Floor the compare count at the common XTAL32 and LRC nominal frequency. */
 static inline uint32_t stop_timer_ticks(uint32_t ms, uint32_t divider) {
-    return ms * STOP_TIMER_NOMINAL_HZ / (1000UL * divider);
+    return ms * STOP_TIMER_NOMINAL_HZ / (UINT32_C(1000) * divider);
 }
 
 /** Report elapsed milliseconds at the common nominal frequency, rounded to the nearest millisecond. */
 static inline uint32_t stop_timer_ms(uint32_t ticks, uint32_t divider) {
-    return (ticks * divider * 1000UL + STOP_TIMER_NOMINAL_HZ / 2UL) / STOP_TIMER_NOMINAL_HZ;
+    return (ticks * divider * UINT32_C(1000) + STOP_TIMER_NOMINAL_HZ / UINT32_C(2)) / STOP_TIMER_NOMINAL_HZ;
 }
 
 /** Check the XTAL32 frequency inferred from main-XTAL ticks in 128 XTAL32 cycles. */
