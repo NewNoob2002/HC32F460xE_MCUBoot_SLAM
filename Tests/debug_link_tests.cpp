@@ -201,7 +201,7 @@ struct Fixture {
     Provider<dp::ChargerState> charger;
     Provider<dp::UpdateState> update;
     Provider<dp::SystemState> system;
-    debug::Service service{settings, bus, &discharge};
+    debug::Service service{settings, bus, bus, &discharge};
     uint32_t sequence = 0U;
     Fixture() {
         response_size = 0U;

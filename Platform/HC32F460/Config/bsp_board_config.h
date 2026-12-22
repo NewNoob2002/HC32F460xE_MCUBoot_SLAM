@@ -42,29 +42,42 @@ _Static_assert(BOOT_EXTERNAL_WATCHDOG_IDLE_LEVEL != BOOT_EXTERNAL_WATCHDOG_ACTIV
 #define BSP_USB_VBUS_PORT           GPIO_PORT_A
 #define BSP_USB_VBUS_PIN            GPIO_PIN_09
 #define BSP_USB_VBUS_FUNCTION       GPIO_FUNC_10
+/* Battery bus: BQ40Z50 packs (J2) and HUSB238. */
 #define BSP_I2C2                    CM_I2C2
 #define BSP_I2C2_CLOCK              FCG1_PERIPH_I2C2
 #if defined(BSP_I2C2_V10_PINS)
-/* V1.0 bench test only: I2C2 on PA9 SCL / PA8 SDA. PA8 is not used as the power button in this build. */
-#define BSP_I2C2_SCL_PORT           GPIO_PORT_A
-#define BSP_I2C2_SCL_PIN            GPIO_PIN_09
-#define BSP_I2C2_SCL_FUNCTION       GPIO_FUNC_51
-#define BSP_I2C2_SDA_PORT           GPIO_PORT_A
-#define BSP_I2C2_SDA_PIN            GPIO_PIN_08
-#define BSP_I2C2_SDA_FUNCTION       GPIO_FUNC_50
+/* V1.0 bench test only: I2C2 on PA9 SCL / PA8 SDA. PA8 is not used as the power button in this build. The MP2762A
+ * shares this bus, so the App routes the charger bus to it and I2C3 stays unused. */
+#define BSP_I2C2_SCL_PORT     GPIO_PORT_A
+#define BSP_I2C2_SCL_PIN      GPIO_PIN_09
+#define BSP_I2C2_SCL_FUNCTION GPIO_FUNC_51
+#define BSP_I2C2_SDA_PORT     GPIO_PORT_A
+#define BSP_I2C2_SDA_PIN      GPIO_PIN_08
+#define BSP_I2C2_SDA_FUNCTION GPIO_FUNC_50
 #else
-#define BSP_I2C2_SCL_PORT           GPIO_PORT_A
-#define BSP_I2C2_SCL_PIN            GPIO_PIN_03
-#define BSP_I2C2_SCL_FUNCTION       GPIO_FUNC_51
-#define BSP_I2C2_SDA_PORT           GPIO_PORT_A
-#define BSP_I2C2_SDA_PIN            GPIO_PIN_02
-#define BSP_I2C2_SDA_FUNCTION       GPIO_FUNC_50
+#define BSP_I2C2_SCL_PORT     GPIO_PORT_A
+#define BSP_I2C2_SCL_PIN      GPIO_PIN_03
+#define BSP_I2C2_SCL_FUNCTION GPIO_FUNC_51
+#define BSP_I2C2_SDA_PORT     GPIO_PORT_A
+#define BSP_I2C2_SDA_PIN      GPIO_PIN_02
+#define BSP_I2C2_SDA_FUNCTION GPIO_FUNC_50
 #endif
-#define BSP_I2C2_BAUDRATE           100000UL
+#define BSP_I2C2_BAUDRATE       100000UL
+/* Charger bus, SLAMRTK_Chargeborad_V1.1_1216: MP2762A U9 alone on I2C3, PB8 SCL (pin 45) / PB9 SDA (pin 46), with
+ * R327/R328 4.7 kOhm pull-ups. PB8/PB9 are Func_Grp2, where Func48/49 are I2C3 SDA/SCL (DS Rev1.61 table 2-2). */
+#define BSP_I2C3                CM_I2C3
+#define BSP_I2C3_CLOCK          FCG1_PERIPH_I2C3
+#define BSP_I2C3_SCL_PORT       GPIO_PORT_B
+#define BSP_I2C3_SCL_PIN        GPIO_PIN_08
+#define BSP_I2C3_SCL_FUNCTION   GPIO_FUNC_49
+#define BSP_I2C3_SDA_PORT       GPIO_PORT_B
+#define BSP_I2C3_SDA_PIN        GPIO_PIN_09
+#define BSP_I2C3_SDA_FUNCTION   GPIO_FUNC_48
+#define BSP_I2C3_BAUDRATE       100000UL
 /* MP2762A INT# (CHARGE_STAT1) and inverted ACOK# (PG); both have external 100 kOhm pull-ups. */
-#define BSP_CHARGER_SIGNAL_PORT     GPIO_PORT_A
-#define BSP_CHARGER_INT_PIN         GPIO_PIN_04
-#define BSP_CHARGER_PG_PIN          GPIO_PIN_05
+#define BSP_CHARGER_SIGNAL_PORT GPIO_PORT_A
+#define BSP_CHARGER_INT_PIN     GPIO_PIN_04
+#define BSP_CHARGER_PG_PIN      GPIO_PIN_05
 #endif
 
 #endif

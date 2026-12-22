@@ -63,7 +63,7 @@ struct PowerState {
     hal::Status charger_configuration_result = hal::NotReady;
     hal::ChargerConfiguration charger_configuration{};
     uint32_t bus_recoveries = 0U;
-    uint32_t bus_fault_trigger = 0U; // see bsp_i2c2_fault_trigger()
+    uint32_t bus_fault_trigger = 0U; // see bsp_i2c_fault_trigger(); battery bus first, else charger bus
 };
 struct ChargerState {
     bool valid = false;

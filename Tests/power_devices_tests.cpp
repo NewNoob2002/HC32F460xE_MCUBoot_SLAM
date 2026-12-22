@@ -227,7 +227,8 @@ static void sourceLimit() {
     (void)broker.handleTimers(2U * dp::BatteryPeriodMs);
     assert(dp::Power::pull(sub, state) == DataNode::RES_OK);
     assert(bus.mp_writes == writes);
-    assert(state.charger_configuration_result == hal::Ok && state.charger_configuration.input_current_limit_code == 30U);
+    assert(state.charger_configuration_result == hal::Ok
+           && state.charger_configuration.input_current_limit_code == 30U);
     assert(state.charger_configuration.secondary_input_current_limit_code == 30U);
     assert(state.charger_configuration.junction_temperature_code == 0x80C0U);
     // A register that lost its value (charger reset) is rewritten once.
@@ -449,12 +450,78 @@ static void batteryLed() {
     power.bus_init_result = hal::InitError;
     assert(dp::batteryLedMode(power, charger) == dp::BatteryLedMode::NoPack);
 }
+/* V1.1 1216: packs and HUSB238 on the battery bus, MP2762A alone on the charger bus. */
+static void splitBuses() {
+    struct DiagBus final : hal::I2cBus {
+        hal::Status init_result = hal::Ok;
+        unsigned inits = 0U;
+        std::array<uint8_t, 4> probes{};
+        unsigned probe_count = 0U;
+        uint32_t recovery_count = 0U;
+        int recovery_error = 0;
+        uint32_t trigger = 0U;
+        hal::Status init() override {
+            ++inits;
+            return init_result;
+        }
+        hal::Status probe(uint8_t address) override {
+            assert(probe_count < probes.size());
+            probes[probe_count++] = address;
+            return hal::Ok;
+        }
+        hal::Status write(uint8_t, const uint8_t*, uint32_t) override {
+            return hal::Ok;
+        }
+        hal::Status readReg(uint8_t, uint8_t, uint8_t*, uint32_t) override {
+            return hal::Ok;
+        }
+        uint32_t recoveries() override {
+            return recovery_count;
+        }
+        int lastRecoveryError() override {
+            return recovery_error;
+        }
+        uint32_t faultTrigger() override {
+            return trigger;
+        }
+    };
+    DiagBus battery;
+    DiagBus charger;
+    hal::Hc32PowerDevices devices(battery, charger);
+    assert(devices.init() == hal::Ok && battery.inits == 1U && charger.inits == 1U);
+    assert(devices.probe(hal::BatterySlot::Default) == hal::Ok
+           && devices.probe(hal::BatterySlot::Alternate) == hal::Ok);
+    assert(devices.probeSource() == hal::Ok && devices.probeCharger() == hal::Ok);
+    assert(battery.probe_count == 3U && charger.probe_count == 1U);
+    assert((battery.probes == std::array<uint8_t, 4>{0x0BU, 0x0CU, 0x08U, 0x00U}));
+    assert(charger.probes[0] == hal::MP2762A::Address);
+    // Either bus failing init is reported; the battery bus wins when both fail.
+    charger.init_result = hal::InitError;
+    assert(devices.init() == hal::InitError);
+    battery.init_result = hal::BusBusy;
+    assert(devices.init() == hal::BusBusy);
+    // Diagnostics: recoveries add up; the battery bus is reported first, else the charger bus.
+    battery.recovery_count = 2U;
+    charger.recovery_count = 3U;
+    charger.recovery_error = -6;
+    charger.trigger = 0x5CF90000U;
+    assert(devices.recoveries() == 5U && devices.lastRecoveryError() == -6 && devices.busFaultTrigger() == 0x5CF90000U);
+    battery.recovery_error = -7;
+    battery.trigger = 0x0BF90000U;
+    assert(devices.lastRecoveryError() == -7 && devices.busFaultTrigger() == 0x0BF90000U);
+    // One shared bus (V1.0 boards) is initialised and counted once.
+    DiagBus shared;
+    shared.recovery_count = 4U;
+    hal::Hc32PowerDevices single(shared);
+    assert(single.init() == hal::Ok && shared.inits == 1U && single.recoveries() == 4U);
+}
 int main() {
     batteryLed();
     batteryRefresh();
     chargerSuspend();
     chargeLimits();
     sourceLimit();
+    splitBuses();
     check(hal::Ok, hal::Ok);
     check(hal::AddressNack, hal::Ok);
     check(hal::NotReady, hal::InitError);

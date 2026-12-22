@@ -21,9 +21,11 @@ enum class Status : uint16_t {
 /** Main-loop service. USB ISR callbacks never call the broker, settings store or I2C bus. */
 class Service final : public DataNode {
   public:
-    /** Binds the maintenance service to App settings, device reads, and optional discharge logging. */
-    constexpr Service(dp::SettingsNode& settings, hal::I2cBus& bus, dp::DischargeLog* discharge_log = nullptr)
-        : settings_(settings), bus_(bus), discharge_log_(discharge_log) {}
+    /** Binds the maintenance service to App settings, device reads, and optional discharge logging. Raw register
+     *  reads use charger_bus for the MP2762A and battery_bus for the others; both may name the same bus. */
+    constexpr Service(dp::SettingsNode& settings, hal::I2cBus& battery_bus, hal::I2cBus& charger_bus,
+                      dp::DischargeLog* discharge_log = nullptr)
+        : settings_(settings), battery_bus_(battery_bus), charger_bus_(charger_bus), discharge_log_(discharge_log) {}
     bool init(DataBroker& broker, const char* serial, uint32_t reset_cause);
     void receive(const uint8_t* data, std::size_t length, uint32_t now_ms);
     void reset();
@@ -45,7 +47,8 @@ class Service final : public DataNode {
         std::array<uint8_t, 200> text{};
     };
     dp::SettingsNode& settings_;
-    hal::I2cBus& bus_;
+    hal::I2cBus& battery_bus_;
+    hal::I2cBus& charger_bus_;
     dp::DischargeLog* discharge_log_;
     Parser parser_{};
     const char* serial_ = nullptr;
@@ -67,6 +70,9 @@ class Service final : public DataNode {
     void dispatch(const Frame& request, uint32_t now_ms);
     static std::size_t powerControlSnapshot(uint8_t* output, const dp::PowerState& power);
     Status settingsRequest(const Frame& request, uint8_t* payload, std::size_t& length);
+    Status helloRequest(const Frame& request, uint8_t* payload, std::size_t& length);
+    Status unlockRequest(const Frame& request, uint8_t* payload, std::size_t& length);
+    Status readRegisterRequest(const Frame& request, uint8_t* payload, std::size_t& length);
 #if APP_DISCHARGE_LOG
     /** Writes one bounded page of records after the response status. */
     Status dischargeLogPage(uint8_t start, uint8_t* payload, std::size_t& length) const;

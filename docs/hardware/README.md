@@ -36,6 +36,8 @@ validate V1.1 pin ownership; see "V1.0 to V1.1 changes" below.
 | PA4 | 14 | `CHARGE_STAT1` | input | MP2762A `INT#` through R311 0 Ohm, active low, R50 100 kOhm pull-up |
 | PA5 | 15 | `PG` | input | Inverted MP2762A `ACOK#` through Q9 2N7002, R45 100 kOhm pull-up |
 | PA6 | 16 | `WDOG_DONE` | output | TPL5010 DONE through R18 0 Ohm |
+| PB8 | 45 | `I2C3_SCL` | bidirectional | I2C3 SCL (MP2762A only), `GPIO_FUNC_49`, R327 4.7 kOhm pull-up; 1216 revision |
+| PB9 | 46 | `I2C3_SDA` | bidirectional | I2C3 SDA (MP2762A only), `GPIO_FUNC_48`, R328 4.7 kOhm pull-up; 1216 revision |
 | PA9 | 30 | tied to `VCC_3V3` | input only | R320 0 Ohm; firmware must never drive PA9 |
 | PA11 | 32 | `USB_DM` | bidirectional | USB FS D- |
 | PA12 | 33 | `USB_DP` | bidirectional | USB FS D+ |
@@ -106,7 +108,9 @@ PB4 resets as JTAG `NJTRST`. Reading `VER_DET` requires
   5.06 V from a PC USB port (no battery, 2026-11-04, while the App clock was
   being reduced to 25-50 MHz). That is roughly a third of the full assembly, so
   most of the input current is on the companion-board side.
-- U9 MP2762A (`0x5C`) on I2C2 through R51/R52 33 Ohm. Input `TYPEC` through
+- U9 MP2762A (`0x5C`) through R51/R52 33 Ohm: on I2C2 up to the 1028 PDF, alone
+  on I2C3 (PB8/PB9, FPC `I2C3_SCL/SDA`) from `SLAMRTK_Chargeborad_V1.1_1216.pdf`.
+  Firmware follows the 1216 split; the V1.0 `BSP_I2C2_V10_PINS` build keeps it on I2C2. Input `TYPEC` through
   the R49 10 mOhm sense resistor; output `SYS`, battery `VBAT`.
 - `INT#` (pin 9) drives `CHARGE_STAT` -> R311 0 Ohm -> `CHARGE_STAT1`/PA4.
 - `ACOK#` (pin 28, R48 100 kOhm pull-up to `LDO_3V6`) drives Q9; `PG`/PA5 is
@@ -120,8 +124,9 @@ PB4 resets as JTAG `NJTRST`. Reading `VER_DET` requires
 
 ## I2C2 bus and connectors
 
-- Shared I2C2 at 100 kHz. Known 7-bit addresses: BQ40Z50 packs `0x0B`/`0x0C`,
-  HUSB238 `0x08`, MP2762A `0x5C`. Production firmware probes only these
+- I2C2 at 100 kHz: BQ40Z50 packs `0x0B`/`0x0C` and HUSB238 `0x08`. Since the
+  1216 revision the MP2762A `0x5C` has its own I2C3 at 100 kHz (`bsp_i2c` bus
+  `BSP_I2C_BUS_CHARGER`). Production firmware probes only these
   configured devices.
 - J2 and J4 are on the companion charger board; their I2C2 pins reach the MCU
   through FPC3/FPC4.

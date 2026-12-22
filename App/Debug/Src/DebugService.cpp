@@ -317,6 +317,53 @@ Status Service::dischargeLogPage(uint8_t start, uint8_t* payload, std::size_t& l
     return Status::Ok;
 }
 #endif
+Status Service::helloRequest(const Frame& r, uint8_t* payload, std::size_t& length) {
+    if (r.length != 0U)
+        return Status::BadFrame;
+    unlocked_ = false;
+    period_ = 0U;
+    stream_mask_ = 0U;
+    payload[length++] = 1U;
+    payload[length++] = 0U;
+    write16(payload + length, MaxPayload);
+    length += 2U;
+    uint32_t capabilities = 0x3FU;
+#if APP_DISCHARGE_LOG
+    if (discharge_log_ != nullptr)
+        capabilities |= DischargeLogCapability;
+#endif
+    write32(payload + length, capabilities);
+    length += 4U;
+    write16(payload + length, 1U);
+    length += 2U;
+    return Status::Ok;
+}
+Status Service::unlockRequest(const Frame& r, uint8_t* payload, std::size_t& length) {
+    if (r.length < 2U || r.payload[0] == 0U || r.length != 1U + r.payload[0])
+        return Status::BadFrame;
+    if (!serial_ || std::strlen(serial_) != r.payload[0] || std::memcmp(serial_, r.payload + 1U, r.payload[0]) != 0) {
+        unlocked_ = false;
+        return Status::Locked;
+    }
+    unlocked_ = true;
+    write16(payload + length, 60U);
+    length += 2U;
+    return Status::Ok;
+}
+Status Service::readRegisterRequest(const Frame& r, uint8_t* payload, std::size_t& length) {
+    if (r.length != 3U)
+        return Status::BadFrame;
+    static constexpr uint8_t addresses[] = {0x5CU, 0x0BU, 0x0CU, 0x08U};
+    const auto device = r.payload[0];
+    const auto count = r.payload[2];
+    if (device >= sizeof(addresses) || count == 0U || count > 32U)
+        return Status::OutOfRange;
+    if ((device == 0U ? charger_bus_ : battery_bus_).readReg(addresses[device], r.payload[1], payload + length, count)
+        != hal::Ok)
+        return Status::DeviceError;
+    length += count;
+    return Status::Ok;
+}
 void Service::dispatch(const Frame& r, uint32_t now_ms) {
     uint8_t payload[MaxPayload]{};
     std::size_t length = 2U;
@@ -330,24 +377,7 @@ void Service::dispatch(const Frame& r, uint32_t now_ms) {
     };
     switch (r.command) {
         case 0x01U:
-            if (require(0U)) {
-                unlocked_ = false;
-                period_ = 0U;
-                stream_mask_ = 0U;
-                payload[length++] = 1U;
-                payload[length++] = 0U;
-                write16(payload + length, MaxPayload);
-                length += 2U;
-                uint32_t capabilities = 0x3FU;
-#if APP_DISCHARGE_LOG
-                if (discharge_log_ != nullptr)
-                    capabilities |= DischargeLogCapability;
-#endif
-                write32(payload + length, capabilities);
-                length += 4U;
-                write16(payload + length, 1U);
-                length += 2U;
-            }
+            status = helloRequest(r, payload, length);
             break;
         case 0x02U:
         case 0x41U:
@@ -374,30 +404,10 @@ void Service::dispatch(const Frame& r, uint32_t now_ms) {
             status = settingsRequest(r, payload, length);
             break;
         case 0x20U:
-            if (r.length < 2U || r.payload[0] == 0U || r.length != 1U + r.payload[0])
-                status = Status::BadFrame;
-            else if (!serial_ || std::strlen(serial_) != r.payload[0]
-                     || std::memcmp(serial_, r.payload + 1U, r.payload[0]) != 0) {
-                unlocked_ = false;
-                status = Status::Locked;
-            } else {
-                unlocked_ = true;
-                write16(payload + length, 60U);
-                length += 2U;
-            }
+            status = unlockRequest(r, payload, length);
             break;
         case 0x30U:
-            if (require(3U)) {
-                static constexpr uint8_t addresses[] = {0x5CU, 0x0BU, 0x0CU, 0x08U};
-                const auto device = r.payload[0];
-                const auto count = r.payload[2];
-                if (device >= sizeof(addresses) || count == 0U || count > 32U)
-                    status = Status::OutOfRange;
-                else if (bus_.readReg(addresses[device], r.payload[1], payload + length, count) != hal::Ok)
-                    status = Status::DeviceError;
-                else
-                    length += count;
-            }
+            status = readRegisterRequest(r, payload, length);
             break;
         case 0x40U:
             if (require(1U)) {

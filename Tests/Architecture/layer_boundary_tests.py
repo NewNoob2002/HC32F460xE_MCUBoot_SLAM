@@ -33,7 +33,7 @@ class LayerBoundaryTests(unittest.TestCase):
             ('#include "BQ40Z50.h"\n', False),
             ('#include "ChargerDevices.h"\n', False),
             ('#include "../../HAL/BQ40Z50.h"\n', False),
-            ('#include "bsp_i2c2.h"\n', False),
+            ('#include "bsp_i2c.h"\n', False),
             ('#include "Hc32I2cBus.h"\n', False),
             ('void poll() { HAL_Transfer(); }\n', False),
             ('void poll() { PERIPHERAL->CONTROL = 1; }\n', False),

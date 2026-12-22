@@ -8,7 +8,10 @@ class I2cBus;
 
 class Hc32PowerDevices final : public PowerDevices {
   public:
-    explicit constexpr Hc32PowerDevices(I2cBus& bus) : bus_(bus) {}
+    /** Battery packs and HUSB238 on battery_bus, MP2762A on charger_bus; both may name the same bus. */
+    constexpr Hc32PowerDevices(I2cBus& battery_bus, I2cBus& charger_bus)
+        : battery_bus_(battery_bus), charger_bus_(charger_bus) {}
+    explicit constexpr Hc32PowerDevices(I2cBus& bus) : Hc32PowerDevices(bus, bus) {}
 
     Status init() override;
     Status probe(BatterySlot slot) override;
@@ -23,13 +26,18 @@ class Hc32PowerDevices final : public PowerDevices {
     Status setChargeVoltage(uint16_t millivolts) override;
     Status setChargeCurrent(uint16_t milliamps) override;
     Status setChargerState(bool suspended, bool charge) override;
+    /** Recoveries summed over both buses. */
     uint32_t recoveries() override;
-    /** Forward the underlying bus recovery result. */
+    /** Battery bus diagnostics, or the charger bus when the battery bus reports none. */
     int lastRecoveryError() override;
     uint32_t busFaultTrigger() override;
 
   private:
-    I2cBus& bus_;
+    bool split() const {
+        return &battery_bus_ != &charger_bus_;
+    }
+    I2cBus& battery_bus_;
+    I2cBus& charger_bus_;
 };
 } // namespace hal
 

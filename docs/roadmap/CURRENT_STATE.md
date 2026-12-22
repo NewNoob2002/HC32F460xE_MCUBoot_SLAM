@@ -28,10 +28,12 @@ history remains in Git, ADRs and retained evidence bundles.
   build time. Earlier development schemas are intentionally unsupported.
 - Physical Product Config v3 persistence, descriptors, install, exact-SN
   reconnect and full-Flash restoration passed on 2026-09-01.
-- The product Application charger track is active. A1 initializes V1.1 PA3/SCL and PA2/SDA shared
-  100 kHz I2C2, probes BQ40Z50 packs at `0x0B`/`0x0C`, HUSB238 at `0x08` and
-  MP2762A at `0x5C`, and reads alternate-pack BQ identity after a successful
-  address response. The refactored two-pack image still requires target HIL.
+- The product Application charger track is active. V1.1 1216 splits 100 kHz
+  I2C2 (PA3/SCL, PA2/SDA for BQ40Z50 packs at `0x0B`/`0x0C` and HUSB238 at
+  `0x08`) and 100 kHz I2C3 (PB8/SCL, PB9/SDA for MP2762A at `0x5C`) through
+  `bsp_i2c`, while `BSP_I2C2_V10_PINS` keeps MP2762A on I2C2. The App reads
+  alternate-pack BQ identity after a successful address response. The refactored
+  two-pack image still requires target HIL.
 
 - Application Debug Link V1 adds interface 1 (OUT `0x04`, IN `0x83`), with a
   bounded DBG1 parser, telemetry/log events, serial unlock, read-only I2C device
@@ -134,7 +136,9 @@ payload pointers. Boot, components, shared BSP and the shared App confirmation/
 USB sources remain C; C++ crosses their boundary through C linkage. See
 [ADR-007](../adr/ADR-007-app-cpp-databroker.md).
 
-V1.1 I2C2 uses PA3/SCL and PA2/SDA at 100 kHz. PA9 is hard-tied to 3V3 through
+V1.1 1216 uses I2C2 on PA3/SCL and PA2/SDA at 100 kHz for the BQ40Z50 packs and
+HUSB238, and I2C3 on PB8/SCL and PB9/SDA at 100 kHz for MP2762A (`BSP_I2C2_V10_PINS`
+keeps MP2762A on I2C2). PA9 is hard-tied to 3V3 through
 0 Ohm and must never be driven; USB physical VBUS sensing remains disabled.
 The HC32 USB device port asserts software VBUS-valid after core reset and
 before connection. PA4 is MP2762A INT#, and PA5 is PG (inverted ACOK#).
@@ -146,8 +150,9 @@ power above 20% J2 SOC, blue blinks 1–4 times per 3 s burst (150 ms on /
 mode entry and Stop wake. Red shows a heartbeat at 10–20%, a fast blink
 below 10%, and a double blink with no J2 pack. Charging blinks blue at
 500 ms on/off during MP2762A fast charge and 1,000 ms on/off otherwise. The
-BQ40Z50 FC flag or MP2762A charge-done state selects solid blue. PA8 button
-and power-good Stop wakes show solid blue for 200 ms. The default Stop interval
+BQ40Z50 FC flag or MP2762A charge-done state selects solid blue. PA8 button and power-good Stop wakes show solid blue for 200 ms. Timed Stop
+sleep is blocked independently by external power (`PG`), button activity,
+enumerated USB (`configured`), active USB update, and debug activity. The default Stop interval
 is 40 s. Timer0 and WKTM use the 32.768 kHz XTAL32 after a startup frequency check
 against the main crystal. If the check fails or times out, they use nominal LRC
 with its original watchdog margin. Debug wake logs report `clk=x` or `clk=l`.

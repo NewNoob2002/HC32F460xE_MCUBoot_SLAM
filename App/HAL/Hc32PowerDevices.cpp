@@ -68,28 +68,32 @@ void copyChargerConfiguration(const hal::Mp2762aConfig& source, hal::ChargerConf
 
 namespace hal {
 Status Hc32PowerDevices::init() {
-    return bus_.init();
+    const Status battery = battery_bus_.init();
+    if (!split())
+        return battery;
+    const Status charger = charger_bus_.init();
+    return battery != Ok ? battery : charger;
 }
 
 Status Hc32PowerDevices::probe(BatterySlot slot) {
-    BQ40Z50 battery(bus_, batteryAddress(slot));
+    BQ40Z50 battery(battery_bus_, batteryAddress(slot));
     return battery.probe();
 }
 
 Status Hc32PowerDevices::probeSource() {
-    HUSB238 source(bus_);
+    HUSB238 source(battery_bus_);
     return source.probe();
 }
 
 Status Hc32PowerDevices::probeCharger() {
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     return charger.probe();
 }
 
 Status Hc32PowerDevices::readIdentity(BatterySlot slot, BatteryIdentity* identity) {
     if (identity == nullptr)
         return InvalidArgument;
-    BQ40Z50 battery(bus_, batteryAddress(slot));
+    BQ40Z50 battery(battery_bus_, batteryAddress(slot));
     BqIdentity device_identity{};
     const Status result = battery.readIdentity(&device_identity);
     if (result == Ok)
@@ -100,7 +104,7 @@ Status Hc32PowerDevices::readIdentity(BatterySlot slot, BatteryIdentity* identit
 Status Hc32PowerDevices::readBattery(BatterySlot slot, BatteryTelemetry* telemetry) {
     if (telemetry == nullptr)
         return InvalidArgument;
-    BQ40Z50 battery(bus_, batteryAddress(slot));
+    BQ40Z50 battery(battery_bus_, batteryAddress(slot));
     BqStatus device_telemetry{};
     const Status result = battery.readStatus(&device_telemetry);
     if (result == Ok)
@@ -111,7 +115,7 @@ Status Hc32PowerDevices::readBattery(BatterySlot slot, BatteryTelemetry* telemet
 Status Hc32PowerDevices::readSource(SourceContract* contract) {
     if (contract == nullptr)
         return InvalidArgument;
-    HUSB238 source(bus_);
+    HUSB238 source(battery_bus_);
     Husb238Status device_contract{};
     const Status result = source.readStatus(&device_contract);
     if (result == Ok)
@@ -122,7 +126,7 @@ Status Hc32PowerDevices::readSource(SourceContract* contract) {
 Status Hc32PowerDevices::readCharger(ChargerTelemetry* telemetry) {
     if (telemetry == nullptr)
         return InvalidArgument;
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     Mp2762aStatus device_telemetry{};
     const Status result = charger.readStatus(&device_telemetry);
     if (result == Ok)
@@ -133,7 +137,7 @@ Status Hc32PowerDevices::readCharger(ChargerTelemetry* telemetry) {
 Status Hc32PowerDevices::readChargerConfiguration(ChargerConfiguration* configuration) {
     if (configuration == nullptr)
         return InvalidArgument;
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     Mp2762aConfig device_configuration{};
     const Status result = charger.readConfig(&device_configuration);
     if (result == Ok)
@@ -142,34 +146,36 @@ Status Hc32PowerDevices::readChargerConfiguration(ChargerConfiguration* configur
 }
 
 Status Hc32PowerDevices::setInputCurrentLimit(uint16_t milliamps) {
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     return charger.setInputCurrentLimit(milliamps);
 }
 
 Status Hc32PowerDevices::setChargeVoltage(uint16_t millivolts) {
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     return charger.setChargeVoltage(millivolts);
 }
 
 Status Hc32PowerDevices::setChargeCurrent(uint16_t milliamps) {
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     return charger.setChargeCurrent(milliamps);
 }
 
 Status Hc32PowerDevices::setChargerState(bool suspended, bool charge) {
-    MP2762A charger(bus_);
+    MP2762A charger(charger_bus_);
     return charger.setSuspended(suspended, charge);
 }
 
 uint32_t Hc32PowerDevices::recoveries() {
-    return bus_.recoveries();
+    return split() ? battery_bus_.recoveries() + charger_bus_.recoveries() : battery_bus_.recoveries();
 }
 
 int Hc32PowerDevices::lastRecoveryError() {
-    return bus_.lastRecoveryError();
+    const int battery = battery_bus_.lastRecoveryError();
+    return battery != 0 || !split() ? battery : charger_bus_.lastRecoveryError();
 }
 
 uint32_t Hc32PowerDevices::busFaultTrigger() {
-    return bus_.faultTrigger();
+    const uint32_t battery = battery_bus_.faultTrigger();
+    return battery != 0U || !split() ? battery : charger_bus_.faultTrigger();
 }
 } // namespace hal

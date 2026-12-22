@@ -36,7 +36,7 @@ Product Application internals use the same downward-only rule:
 App/Core/main.c
   -> App/Services/power_devices
        -> App/Devices/{bq40z50, husb238, mp2762a}
-            -> Platform/HC32F460/bsp_i2c2
+            -> Platform/HC32F460/bsp_i2c (I2C2 battery bus, I2C3 charger bus)
   -> App/Diagnostics/app_diagnostics
        -> bounded startup/runtime snapshot and periodic Debug report
 ```

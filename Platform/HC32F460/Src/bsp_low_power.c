@@ -328,6 +328,80 @@ static bool clocks_ready(bool usb_on) {
     return false;
 }
 
+/** Validate hardware prerequisites before blanking LEDs and arming Stop timers. */
+static bsp_stop_fail_cause_t check_stop_prerequisites(bool usb_on) {
+    /* RM §5.4.3 and §10.4.8.4. The App uses polling/FIFO transfers and leaves DMA gated. */
+    const uint32_t dma_clocks = FCG0_PERIPH_DMA1 | FCG0_PERIPH_DMA2;
+    if ((CM_PWC->FCG0 & dma_clocks) != dma_clocks)
+        return BSP_STOP_FAIL_DMA_CLOCKS;
+    if (EFM_GetStatus(EFM_FLAG_RDY) != SET)
+        return BSP_STOP_FAIL_EFM_BUSY;
+    if ((CM_CMU->XTALSTDCR & CLK_XTALSTD_ON) != 0U)
+        return BSP_STOP_FAIL_XTAL_STOP_DETECT;
+    /* HIL 2026-11-23: REPF=0x100 and SRAMH_PYERR=0x08 stayed latched with parity NMI disabled.
+     * Clearing both over J-Link restored Stop. Only enabled NMI sources can wake the core. */
+    if ((CM_INTC->NMIFR & CM_INTC->NMIENR) != 0U)
+        return BSP_STOP_FAIL_NMI_PENDING;
+    if (!clocks_ready(usb_on))
+        return BSP_STOP_FAIL_CLOCKS_UNSTABLE;
+    return BSP_STOP_FAIL_NONE;
+}
+
+/** Mask non-wake IRQs before Stop while preserving the caller's enabled mask. */
+static void mask_stop_irqs(uint32_t* enabled_irqs, size_t count, IRQn_Type timer_irq) {
+    /* RM §5.4.3 requires masking IRQs that cannot wake Stop. Preserve any unrelated pending IRQs. */
+    for (size_t i = 0U; i < count; ++i) {
+        enabled_irqs[i] = NVIC->ISER[i];
+        NVIC->ICER[i] = UINT32_MAX;
+    }
+    NVIC_EnableIRQ(BUTTON_IRQ);
+    NVIC_EnableIRQ(PG_IRQ);
+    NVIC_EnableIRQ(timer_irq);
+}
+
+/** Disable wake-only IRQs and restore the caller's NVIC enable mask after Stop. */
+static void restore_stop_irqs(const uint32_t* enabled_irqs, size_t count) {
+    for (size_t i = 0U; i < ARRAY_SZ(g_wake_irqs); ++i) {
+        NVIC_DisableIRQ(g_wake_irqs[i].enIRQn);
+        NVIC_ClearPendingIRQ(g_wake_irqs[i].enIRQn);
+    }
+    for (size_t i = 0U; i < count; ++i)
+        NVIC->ISER[i] = enabled_irqs[i];
+}
+
+/** Stop wake timers, collect latched wake sources, and verify restored clocks. */
+static uint32_t collect_stop_wake(bool use_wktm, bool timed_out, bool usb_on, uint32_t wake_sources,
+                                  uint32_t timer0_clock) {
+    CM_TMR0_1->BCONR = timer0_clock;
+    PWC_WKT_Cmd(DISABLE);
+    collect_gpio_wake();
+    if (timed_out) {
+        if (use_wktm)
+            wktm_irq();
+        else
+            timer0_irq();
+    }
+    INTC_WakeupSrcCmd(wake_sources, DISABLE);
+
+    const bool clock_ok = clocks_ready(usb_on);
+    uint32_t reason = g_wake_reasons;
+    if (reason == BSP_WAKE_NONE || !clock_ok)
+        reason |= BSP_WAKE_OTHER;
+    return reason;
+}
+
+/** Advance software timebase from Timer0 and restore the status LED after Stop. */
+static void finish_stop_wake(bool timed_out, uint32_t full_ms, uint32_t timer0_sync_us) {
+    /* Let USB and SysTick run while the asynchronous stop write settles before reading CNTAR (RM §22.6). */
+    bsp_delay_us(timer0_sync_us);
+    const uint32_t elapsed_ms = stop_timer_ms(CM_TMR0_1->CNTAR, STOP_TMR0_DIV);
+    g_last_sleep_ms = timed_out || elapsed_ms > full_ms ? full_ms : elapsed_ms;
+    bsp_timebase_advance_ms(g_last_sleep_ms);
+    const uint32_t wake_ms = bsp_millis();
+    bsp_status_led_restart(wake_ms);
+    bsp_status_led_blank(false, wake_ms);
+}
+
 uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
     g_last_sleep_ms = 0U;
     g_last_fail_cause = BSP_STOP_FAIL_NONE;
@@ -345,21 +419,10 @@ uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
     if (reason != BSP_WAKE_NONE)
         return stop_failed(BSP_STOP_FAIL_ACTIVE_WAKE, reason);
 
-    /* RM §5.4.3 and §10.4.8.4. The App uses polling/FIFO transfers and leaves DMA gated. */
-    const uint32_t dma_clocks = FCG0_PERIPH_DMA1 | FCG0_PERIPH_DMA2;
     const bool usb_on = (CM_PWC->FCG1 & FCG1_PERIPH_USBFS) == 0U;
-    if ((CM_PWC->FCG0 & dma_clocks) != dma_clocks)
-        return stop_failed(BSP_STOP_FAIL_DMA_CLOCKS, BSP_WAKE_NONE);
-    if (EFM_GetStatus(EFM_FLAG_RDY) != SET)
-        return stop_failed(BSP_STOP_FAIL_EFM_BUSY, BSP_WAKE_NONE);
-    if ((CM_CMU->XTALSTDCR & CLK_XTALSTD_ON) != 0U)
-        return stop_failed(BSP_STOP_FAIL_XTAL_STOP_DETECT, BSP_WAKE_NONE);
-    /* HIL 2026-11-23: REPF=0x100 and SRAMH_PYERR=0x08 stayed latched with parity NMI disabled.
-     * Clearing both over J-Link restored Stop. Only enabled NMI sources can wake the core. */
-    if ((CM_INTC->NMIFR & CM_INTC->NMIENR) != 0U)
-        return stop_failed(BSP_STOP_FAIL_NMI_PENDING, BSP_WAKE_NONE);
-    if (!clocks_ready(usb_on))
-        return stop_failed(BSP_STOP_FAIL_CLOCKS_UNSTABLE, BSP_WAKE_NONE);
+    const bsp_stop_fail_cause_t prereq_fail = check_stop_prerequisites(usb_on);
+    if (prereq_fail != BSP_STOP_FAIL_NONE)
+        return stop_failed(prereq_fail, BSP_WAKE_NONE);
 
     bsp_status_led_blank(true, bsp_millis());
     if (!bsp_log_uart_drain()) {
@@ -399,16 +462,8 @@ uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
     const uint32_t systick_pending = SCB->ICSR & SCB_ICSR_PENDSTSET_Msk;
     SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
 
-    /* RM §5.4.3 requires masking IRQs that cannot wake Stop. Preserve any unrelated pending IRQs. */
     uint32_t enabled_irqs[(INT143_IRQn / 32U) + 1U];
-    for (size_t i = 0U; i < ARRAY_SZ(enabled_irqs); ++i) {
-        enabled_irqs[i] = NVIC->ISER[i];
-        NVIC->ICER[i] = UINT32_MAX;
-    }
-    const IRQn_Type timer_irq = use_wktm ? WKTM_IRQ : TMR0_IRQ;
-    NVIC_EnableIRQ(BUTTON_IRQ);
-    NVIC_EnableIRQ(PG_IRQ);
-    NVIC_EnableIRQ(timer_irq);
+    mask_stop_irqs(enabled_irqs, ARRAY_SZ(enabled_irqs), use_wktm ? WKTM_IRQ : TMR0_IRQ);
     const uint32_t wake_sources = INTC_STOP_WKUP_EXTINT_CH8 | INTC_STOP_WKUP_EXTINT_CH5
                                   | (use_wktm ? INTC_STOP_WKUP_WKTM : INTC_STOP_WKUP_TMR0_CMP);
     INTC_WakeupSrcCmd(wake_sources, ENABLE);
@@ -423,40 +478,14 @@ uint32_t bsp_low_power_stop(uint32_t sleep_ms) {
 
     /* Use the pending bit for Timer0 while its asynchronous counter is still running. */
     const bool timed_out = use_wktm ? PWC_WKT_GetStatus() == SET : NVIC_GetPendingIRQ(TMR0_IRQ) != 0U;
-    CM_TMR0_1->BCONR = timer0_clock;
-    PWC_WKT_Cmd(DISABLE);
-    collect_gpio_wake();
-    if (timed_out) {
-        if (use_wktm)
-            wktm_irq();
-        else
-            timer0_irq();
-    }
-    INTC_WakeupSrcCmd(wake_sources, DISABLE);
+    reason = collect_stop_wake(use_wktm, timed_out, usb_on, wake_sources, timer0_clock);
 
-    const bool clock_ok = clocks_ready(usb_on);
-    reason = g_wake_reasons;
-    if (reason == BSP_WAKE_NONE || !clock_ok)
-        reason |= BSP_WAKE_OTHER;
-
-    for (size_t i = 0U; i < ARRAY_SZ(g_wake_irqs); ++i) {
-        NVIC_DisableIRQ(g_wake_irqs[i].enIRQn);
-        NVIC_ClearPendingIRQ(g_wake_irqs[i].enIRQn);
-    }
-    for (size_t i = 0U; i < ARRAY_SZ(enabled_irqs); ++i)
-        NVIC->ISER[i] = enabled_irqs[i];
+    restore_stop_irqs(enabled_irqs, ARRAY_SZ(enabled_irqs));
     CM_PWC->FPRC = write_protect;
     SCB->ICSR = systick_pending;
     SysTick->CTRL = systick_ctrl;
     __enable_irq();
 
-    /* Let USB and SysTick run while the asynchronous stop write settles before reading CNTAR (RM §22.6). */
-    bsp_delay_us(timer0_sync_us);
-    const uint32_t elapsed_ms = stop_timer_ms(CM_TMR0_1->CNTAR, STOP_TMR0_DIV);
-    g_last_sleep_ms = timed_out || elapsed_ms > full_ms ? full_ms : elapsed_ms;
-    bsp_timebase_advance_ms(g_last_sleep_ms);
-    const uint32_t wake_ms = bsp_millis();
-    bsp_status_led_restart(wake_ms);
-    bsp_status_led_blank(false, wake_ms);
+    finish_stop_wake(timed_out, full_ms, timer0_sync_us);
     return reason;
 }
